@@ -27,6 +27,19 @@ Claude 는 이 프로젝트에서 **주도자**다. 직접 구현도 하지만, 
 - 지시서 [범위] 밖 파일 미수정, 불필요한 재포맷 없음.
 - §5 검증 명령 통과.
 
+## 상호협의(MCP) 모드 — Codex 를 도구로 호출
+
+Claude 세션에 `codex` / `codex-reply` MCP 도구가 연결돼 있으면(‘codex’ 커넥터), 위임을 넘어 **양방향 협의**로 진행한다.
+
+1. **협의 시작** — `codex` 도구를 `prompt`(설계안·쟁점·질문), `cwd`(대상 worktree 경로), `sandbox="read-only"`(협의 단계엔 읽기 전용) 로 호출한다. 응답의 `structuredContent.threadId` 를 보관한다.
+2. **왕복** — Codex 의 반론·대안을 검토하고 `codex-reply`(같은 `threadId`, 다음 `prompt`) 로 이어간다. `AGENTS.md` 규칙에 비추어 합의점을 좁힌다.
+3. **구현 합의 시** — `sandbox="workspace-write"` 로 전환해 지정 worktree 에서 구현을 지시한다.
+4. **리뷰·병합** — 결과 diff 를 리뷰(§리뷰 체크리스트)하고 통과 시 `main` 병합.
+
+원칙: 협의 단계는 `read-only` 로 시작해 불필요한 파일 변경을 막고, **왕복 라운드 수를 의식**한다(각 호출이 플랜 Codex 사용량을 소진). 복잡하거나 애매한 작업일수록 협의 모드, 범위가 명확한 국소 작업은 기존 위임(exec)으로 처리한다.
+
+설치·연결 방법은 `docs\MCP_COLLAB_GUIDE.md` 참고.
+
 ## 자주 쓰는 명령
 
 ```powershell

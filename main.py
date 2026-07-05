@@ -87,6 +87,11 @@ DEFAULT_ADVANCED_WINDOW_WIDTH = 1344
 DEFAULT_EASY_WINDOW_WIDTH = 960
 DEFAULT_WINDOW_HEIGHT = 756
 DEFAULT_WINDOW_CORNER_RADIUS = 18
+TOOLBAR_ICON_SIZE = 26
+ACTION_ICON_SIZE = 24
+DETAIL_ACTION_ICON_SIZE = 26
+ICON_SIZE_BADGE_ICON_SIZE = 32
+STANDARD_FALLBACK_ICON_SIZE = ACTION_ICON_SIZE
 STATUS_DISPLAY_KEYS = ("search", "category", "selected", "icon_size")
 FAVORITE_ROLE = Qt.ItemDataRole.UserRole + 1
 STEAM_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -580,7 +585,7 @@ DEFAULT_SKIN_PATCH: dict[str, Any] = {
         "control_radius": 6,
         "button_radius": 6,
         "button_min_height": 40,
-        "toolbar_button_min_height": 38,
+        "toolbar_button_min_height": 42,
         "detail_field_min_height": 42,
         "base_font_size": 13,
         "detail_title_font_size": 20,
@@ -3033,7 +3038,7 @@ class MainWindow(QMainWindow):
             self.compact_location_button,
         ]:
             button.setText("")
-            button.setIconSize(QSize(20, 20))
+            button.setIconSize(QSize(ACTION_ICON_SIZE, ACTION_ICON_SIZE))
             layout.addWidget(button)
         return bar
 
@@ -3164,13 +3169,13 @@ class MainWindow(QMainWindow):
     def _tool_button(self, text: str, standard_icon: QStyle.StandardPixmap) -> QPushButton:
         button = QPushButton(text)
         button.setIcon(self.style().standardIcon(standard_icon))
-        button.setMinimumHeight(36)
+        button.setMinimumHeight(40)
         return button
 
     def _button(self, text: str, standard_icon: QStyle.StandardPixmap) -> QPushButton:
         button = QPushButton(text)
         button.setIcon(self.style().standardIcon(standard_icon))
-        button.setMinimumHeight(34)
+        button.setMinimumHeight(38)
         return button
 
     def _localized_button_asset_path(self, prefix: str, key: str) -> Path | None:
@@ -3225,8 +3230,20 @@ class MainWindow(QMainWindow):
         self.asset_button_icon_cache[cache_key] = icon
         return icon
 
+    def _button_icon_size(self, max_height: int, minimum: int = STANDARD_FALLBACK_ICON_SIZE) -> int:
+        return max(minimum, max_height)
+
+    def _palette_icon_colors(self) -> tuple[QColor, QColor, QColor, QColor, QColor]:
+        palette = self.skin.palette()
+        text = qcolor(palette["text"])
+        accent = qcolor(palette["accent"])
+        button = qcolor(palette["button"])
+        panel_alt = qcolor(palette["panel_alt"])
+        muted = qcolor(palette["muted"])
+        return text, accent, button, panel_alt, muted
+
     def _letter_badge_icon(self, letter: str, max_height: int) -> tuple[QIcon, QSize]:
-        size = max(20, max_height)
+        size = self._button_icon_size(max_height)
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         palette = self.skin.palette()
@@ -3247,7 +3264,7 @@ class MainWindow(QMainWindow):
         return QIcon(pixmap), QSize(size, size)
 
     def _gear_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
-        size = max(20, max_height)
+        size = self._button_icon_size(max_height)
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         palette = self.skin.palette()
@@ -3273,7 +3290,7 @@ class MainWindow(QMainWindow):
         return QIcon(pixmap), QSize(size, size)
 
     def _search_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
-        size = max(20, max_height)
+        size = self._button_icon_size(max_height)
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         palette = self.skin.palette()
@@ -3292,7 +3309,7 @@ class MainWindow(QMainWindow):
         return QIcon(pixmap), QSize(size, size)
 
     def _category_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
-        size = max(20, max_height)
+        size = self._button_icon_size(max_height)
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         palette = self.skin.palette()
@@ -3311,8 +3328,196 @@ class MainWindow(QMainWindow):
         painter.end()
         return QIcon(pixmap), QSize(size, size)
 
+    def _save_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = self._button_icon_size(max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        text, accent, button, panel_alt, muted = self._palette_icon_colors()
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        margin = max(3, size // 7)
+        rect = QRect(margin, margin, size - margin * 2, size - margin * 2)
+        painter.setBrush(button)
+        painter.setPen(QPen(accent, max(1.5, size / 14)))
+        painter.drawRoundedRect(rect, max(3, size // 8), max(3, size // 8))
+
+        label = QRect(rect.left() + max(4, size // 6), rect.top() + max(3, size // 8), rect.width() // 2, rect.height() // 4)
+        painter.setBrush(panel_alt)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(label, max(2, size // 14), max(2, size // 14))
+
+        slot = QRect(rect.left() + max(4, size // 6), rect.center().y(), rect.width() - max(8, size // 3), rect.height() // 4)
+        painter.setBrush(muted)
+        painter.drawRoundedRect(slot, max(2, size // 15), max(2, size // 15))
+        painter.setPen(QPen(text, max(1.2, size / 18)))
+        painter.drawLine(slot.left() + max(2, size // 12), slot.center().y(), slot.right() - max(2, size // 12), slot.center().y())
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _run_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = self._button_icon_size(max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        text, accent, button, _panel_alt, _muted = self._palette_icon_colors()
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(button)
+        painter.setPen(QPen(accent, max(1.5, size / 15)))
+        painter.drawEllipse(QPointF(size / 2, size / 2), size * 0.40, size * 0.40)
+        triangle = QPolygonF(
+            [
+                QPointF(size * 0.41, size * 0.30),
+                QPointF(size * 0.41, size * 0.70),
+                QPointF(size * 0.72, size * 0.50),
+            ]
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(text)
+        painter.drawPolygon(triangle)
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _remove_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = self._button_icon_size(max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        text, accent, _button, panel_alt, _muted = self._palette_icon_colors()
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        stroke = max(1.8, size / 14)
+        body = QRect(int(size * 0.30), int(size * 0.34), int(size * 0.40), int(size * 0.46))
+        painter.setBrush(panel_alt)
+        painter.setPen(QPen(accent, stroke))
+        painter.drawRoundedRect(body, max(3, size // 12), max(3, size // 12))
+        painter.setPen(QPen(text, stroke, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(int(size * 0.25), int(size * 0.28), int(size * 0.75), int(size * 0.28))
+        painter.drawLine(int(size * 0.42), int(size * 0.20), int(size * 0.58), int(size * 0.20))
+        painter.drawLine(int(size * 0.46), int(size * 0.44), int(size * 0.46), int(size * 0.70))
+        painter.drawLine(int(size * 0.54), int(size * 0.44), int(size * 0.54), int(size * 0.70))
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _location_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = self._button_icon_size(max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        text, accent, button, _panel_alt, _muted = self._palette_icon_colors()
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        folder = QPolygonF(
+            [
+                QPointF(size * 0.13, size * 0.32),
+                QPointF(size * 0.38, size * 0.32),
+                QPointF(size * 0.45, size * 0.40),
+                QPointF(size * 0.87, size * 0.40),
+                QPointF(size * 0.80, size * 0.78),
+                QPointF(size * 0.16, size * 0.78),
+            ]
+        )
+        painter.setBrush(button)
+        painter.setPen(QPen(accent, max(1.5, size / 14)))
+        painter.drawPolygon(folder)
+        painter.setPen(QPen(text, max(1.5, size / 16), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(int(size * 0.30), int(size * 0.58), int(size * 0.70), int(size * 0.58))
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _skin_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = self._button_icon_size(max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        text, accent, button, panel_alt, muted = self._palette_icon_colors()
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(accent, max(1.4, size / 16)))
+        painter.setBrush(button)
+        painter.drawRoundedRect(QRect(int(size * 0.17), int(size * 0.22), int(size * 0.58), int(size * 0.56)), max(4, size // 6), max(4, size // 6))
+
+        for color, x, y in [
+            (accent, 0.32, 0.39),
+            (text, 0.55, 0.37),
+            (muted, 0.41, 0.60),
+        ]:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            painter.drawEllipse(QPointF(size * x, size * y), size * 0.07, size * 0.07)
+
+        painter.setBrush(panel_alt)
+        painter.setPen(QPen(accent, max(1.2, size / 18)))
+        painter.drawEllipse(QPointF(size * 0.67, size * 0.62), size * 0.10, size * 0.10)
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _add_uri_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = self._button_icon_size(max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        text, accent, _button, panel_alt, _muted = self._palette_icon_colors()
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        stroke = max(2.0, size / 12)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(text, stroke, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawRoundedRect(QRect(int(size * 0.16), int(size * 0.32), int(size * 0.38), int(size * 0.25)), size // 8, size // 8)
+        painter.drawRoundedRect(QRect(int(size * 0.46), int(size * 0.43), int(size * 0.38), int(size * 0.25)), size // 8, size // 8)
+        painter.setPen(QPen(accent, stroke, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(int(size * 0.40), int(size * 0.52), int(size * 0.60), int(size * 0.44))
+
+        badge = QRect(int(size * 0.57), int(size * 0.06), int(size * 0.36), int(size * 0.36))
+        painter.setBrush(panel_alt)
+        painter.setPen(QPen(accent, max(1.5, size / 16)))
+        painter.drawEllipse(badge)
+        painter.setPen(QPen(text, max(1.7, size / 13), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(badge.center().x() - badge.width() // 5, badge.center().y(), badge.center().x() + badge.width() // 5, badge.center().y())
+        painter.drawLine(badge.center().x(), badge.center().y() - badge.height() // 5, badge.center().x(), badge.center().y() + badge.height() // 5)
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _startup_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = self._button_icon_size(max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        text, accent, _button, _panel_alt, _muted = self._palette_icon_colors()
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        stroke = max(2.0, size / 11)
+        painter.setPen(QPen(accent, stroke, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawArc(QRect(int(size * 0.22), int(size * 0.24), int(size * 0.56), int(size * 0.56)), 215 * 16, 290 * 16)
+        painter.setPen(QPen(text, stroke, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(size // 2, int(size * 0.14), size // 2, int(size * 0.46))
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _steam_status_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = self._button_icon_size(max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        text, accent, button, panel_alt, _muted = self._palette_icon_colors()
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setBrush(button)
+        painter.setPen(QPen(accent, max(1.5, size / 15)))
+        painter.drawEllipse(QPointF(size * 0.38, size * 0.42), size * 0.22, size * 0.22)
+        painter.drawRoundedRect(QRect(int(size * 0.20), int(size * 0.62), int(size * 0.36), int(size * 0.18)), size // 10, size // 10)
+        painter.setBrush(panel_alt)
+        painter.drawEllipse(QPointF(size * 0.68, size * 0.62), size * 0.18, size * 0.18)
+        painter.setPen(QPen(text, max(1.8, size / 13), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(int(size * 0.59), int(size * 0.62), int(size * 0.66), int(size * 0.70))
+        painter.drawLine(int(size * 0.66), int(size * 0.70), int(size * 0.78), int(size * 0.52))
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
     def _icon_size_adjust_icon(self, sign: str, max_height: int) -> tuple[QIcon, QSize]:
-        size = max(26, max_height)
+        size = self._button_icon_size(max_height, ICON_SIZE_BADGE_ICON_SIZE)
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         palette = self.skin.palette()
@@ -3352,7 +3557,7 @@ class MainWindow(QMainWindow):
         return QIcon(pixmap), QSize(size, size)
 
     def _add_grid_item_icon(self, max_height: int) -> tuple[QIcon, QSize]:
-        size = max(32, max_height)
+        size = self._button_icon_size(max_height, ICON_SIZE_BADGE_ICON_SIZE)
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         palette = self.skin.palette()
@@ -3382,7 +3587,7 @@ class MainWindow(QMainWindow):
         return QIcon(pixmap), QSize(size, size)
 
     def _steam_import_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
-        size = max(24, max_height)
+        size = self._button_icon_size(max_height)
         pixmap = QPixmap(size, size)
         pixmap.fill(Qt.GlobalColor.transparent)
         palette = self.skin.palette()
@@ -3470,6 +3675,22 @@ class MainWindow(QMainWindow):
             icon = self._add_grid_item_icon(max_height)
         elif key == "import_steam":
             icon = self._steam_import_button_icon(max_height)
+        elif key == "save":
+            icon = self._save_button_icon(max_height)
+        elif key == "run":
+            icon = self._run_button_icon(max_height)
+        elif key in {"remove", "remove_selected"}:
+            icon = self._remove_button_icon(max_height)
+        elif key == "location":
+            icon = self._location_button_icon(max_height)
+        elif key == "skin":
+            icon = self._skin_button_icon(max_height)
+        elif key == "add_uri":
+            icon = self._add_uri_button_icon(max_height)
+        elif key == "startup":
+            icon = self._startup_button_icon(max_height)
+        elif key == "steam_status":
+            icon = self._steam_status_button_icon(max_height)
 
         if icon is not None:
             self.generated_button_icon_cache[cache_key] = icon
@@ -3506,7 +3727,7 @@ class MainWindow(QMainWindow):
                 button.setIconSize(icon_size)
             else:
                 button.setIcon(self.style().standardIcon(standard_icon))
-                button.setIconSize(QSize(20, 20))
+                button.setIconSize(QSize(STANDARD_FALLBACK_ICON_SIZE, STANDARD_FALLBACK_ICON_SIZE))
             button.setText("" if force_icon_only else label)
             if isinstance(button, QToolButton):
                 button.setToolButtonStyle(
@@ -3532,7 +3753,7 @@ class MainWindow(QMainWindow):
                 icon,
                 label_image=True,
                 icon_image=False,
-                max_image_height=26,
+                max_image_height=DETAIL_ACTION_ICON_SIZE,
             )
 
     def apply_compact_button_visuals(self) -> None:
@@ -3549,7 +3770,7 @@ class MainWindow(QMainWindow):
                 icon,
                 label_image=False,
                 icon_image=True,
-                max_image_height=22,
+                max_image_height=ACTION_ICON_SIZE,
                 force_icon_only=True,
             )
 
@@ -3565,7 +3786,7 @@ class MainWindow(QMainWindow):
                 icon,
                 label_image=False,
                 icon_image=True,
-                max_image_height=22,
+                max_image_height=ACTION_ICON_SIZE,
                 force_icon_only=True,
             )
         self.update_search_button_state()
@@ -3583,7 +3804,7 @@ class MainWindow(QMainWindow):
                 icon,
                 label_image=False,
                 icon_image=True,
-                max_image_height=32,
+                max_image_height=ICON_SIZE_BADGE_ICON_SIZE,
                 force_icon_only=True,
             )
         self.icon_size_decrease_button.setToolTip(self.t("icon_size_decrease"))
@@ -3592,6 +3813,20 @@ class MainWindow(QMainWindow):
         self.icon_size_increase_button.setToolTip(self.t("icon_size_increase"))
         self.icon_size_increase_button.setStatusTip(self.t("icon_size_increase"))
         self.icon_size_increase_button.setAccessibleName(self.t("icon_size_increase"))
+
+    def apply_edit_menu_action_icons(self) -> None:
+        actions = [
+            (self.add_uri_action, "add_uri", QStyle.StandardPixmap.SP_DialogOpenButton),
+            (self.steam_status_action, "steam_status", QStyle.StandardPixmap.SP_DialogApplyButton),
+            (self.remove_action, "remove_selected", QStyle.StandardPixmap.SP_TrashIcon),
+            (self.startup_action, "startup", QStyle.StandardPixmap.SP_BrowserReload),
+        ]
+        for action, key, standard_icon in actions:
+            generated_icon = self._generated_button_icon(key, ACTION_ICON_SIZE)
+            if generated_icon is not None:
+                action.setIcon(generated_icon[0])
+            else:
+                action.setIcon(self.style().standardIcon(standard_icon))
 
     def _connect_signals(self) -> None:
         self.search_edit.textChanged.connect(self.schedule_refresh_list)
@@ -3783,6 +4018,7 @@ class MainWindow(QMainWindow):
         self.remove_action.setText(self.t("remove_selected"))
         self.startup_action.setText(self.t("startup"))
         self.language_menu.setTitle(self.t("language"))
+        self.apply_edit_menu_action_icons()
         for code, action in self.language_actions.items():
             action.setText(SUPPORTED_LANGUAGES[code])
             action.setChecked(self.skin.language == code)
@@ -3843,7 +4079,7 @@ class MainWindow(QMainWindow):
                 icon,
                 label_image=False,
                 icon_image=True,
-                max_image_height=22,
+                max_image_height=TOOLBAR_ICON_SIZE,
                 force_icon_only=True,
             )
 
@@ -4052,7 +4288,7 @@ class MainWindow(QMainWindow):
         panel_spacing = int_patch_value(ui, "panel_spacing", 14, 0, 48)
         main_spacing = int_patch_value(ui, "main_panel_spacing", 12, 0, 32)
         button_height = int_patch_value(ui, "button_min_height", 40, 28, 60)
-        toolbar_height = int_patch_value(ui, "toolbar_button_min_height", 38, 30, 60)
+        toolbar_height = int_patch_value(ui, "toolbar_button_min_height", 42, 34, 64)
         detail_field_height = int_patch_value(ui, "detail_field_min_height", 42, 32, 66)
         title_bar_height = int_patch_value(ui, "title_bar_height", 46, 38, 76)
 
@@ -4096,7 +4332,7 @@ class MainWindow(QMainWindow):
         self.compact_status_panel.setMaximumHeight(compact_size)
         self.detail_status_panel.setMinimumHeight(max(52, button_height + 12))
         self.detail_status_panel.setMaximumHeight(max(62, button_height + 18))
-        toolbar_button_size = max(38, min(48, toolbar_height + 4))
+        toolbar_button_size = max(44, min(54, toolbar_height + 6))
         self.side_toolbar.setFixedWidth(toolbar_button_size)
         for button in [
             self.search_button,
@@ -4116,6 +4352,7 @@ class MainWindow(QMainWindow):
         self.category_filter.setMinimumHeight(toolbar_height)
         self.apply_filter_button_visuals()
         self.apply_icon_size_button_visuals()
+        self.apply_edit_menu_action_icons()
         self.update_window_minimum_for_detail_state()
         self.apply_detail_button_visuals()
         self.apply_compact_button_visuals()

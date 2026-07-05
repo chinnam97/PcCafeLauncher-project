@@ -1,0 +1,19 @@
+{
+  "//": "Claude 데스크톱 MCP 설정(%APPDATA%\\Claude\\claude_desktop_config.json)에 아래 mcpServers 항목을 병합하세요.",
+  "//_why": "이 PC에서 맨 'codex' 는 WindowsApps 실행 별칭으로 잡혀 셸 없이 실행 시 'Access is denied' 가 납니다. 그래서 실제 바이너리를 찾아주는 PowerShell 런처(codex-launch.ps1)를 통해 실행합니다.",
+  "//_path": "-File 은 반드시 절대경로여야 합니다(데스크톱 앱은 작업 폴더를 모름). 저장소를 옮기면 이 경로를 수정하세요.",
+  "mcpServers": {
+    "codex": {
+      "command": "powershell",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File",
+        "C:\\Users\\hm\\Documents\\Codex\\2026-07-01\\new-chat\\outputs\\PySidePcCafeLauncher\\scripts\\codex-launch.ps1",
+        "mcp-server"
+      ]
+    }
+  },
+  "//_auth": "Codex 는 ChatGPT 플랜 로그인 자격을 %USERPROFILE%\\.codex 에서 공유합니다. 별도 API 키 불필요. 최초 1회 'codex' 실행해 로그인만 되어 있으면 됩니다.",
+  "//_cost": "codex/codex-reply 호출은 플랜의 Codex 사용량에서 차감됩니다(별도 API 청구 아님). 왕복 횟수가 많을수록 사용량이 빨리 소진되니 협의 라운드 수를 관리하세요."
+}
