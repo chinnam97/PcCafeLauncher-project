@@ -1,20 +1,38 @@
 from __future__ import annotations
 
 import ctypes
+import csv
 import json
 import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QEvent, QFileInfo, QObject, QPoint, QPointF, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QFileInfo,
+    QObject,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRect,
+    QSize,
+    Qt,
+    QThread,
+    QTimer,
+    QUrl,
+    Signal,
+)
 from PySide6.QtGui import QAction, QBitmap, QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -63,6 +81,10 @@ APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).re
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
 DATA_PATH = APP_DIR / "launcher_apps.json"
 SKIN_PATH = APP_DIR / "launcher_skin.json"
+SCHEMA_VERSION_KEY = "schemaVersion"
+APP_LIST_SCHEMA_VERSION = 1
+SKIN_SETTINGS_SCHEMA_VERSION = 1
+SKIN_PATCH_SCHEMA = "pc-cafe-launcher-skin-patch/v1"
 STARTUP_SCRIPT_NAME = "PC Cafe Launcher Startup.vbs"
 APP_ICON_CANDIDATES = [
     APP_DIR / "launcher_icon.ico",
@@ -92,6 +114,9 @@ ACTION_ICON_SIZE = 24
 DETAIL_ACTION_ICON_SIZE = 26
 ICON_SIZE_BADGE_ICON_SIZE = 32
 STANDARD_FALLBACK_ICON_SIZE = ACTION_ICON_SIZE
+ICON_CACHE_LIMIT = 512
+BUTTON_ICON_CACHE_LIMIT = 256
+FALLBACK_ICON_CACHE_LIMIT = 128
 STATUS_DISPLAY_KEYS = ("search", "category", "selected", "icon_size")
 FAVORITE_ROLE = Qt.ItemDataRole.UserRole + 1
 STEAM_ROLE = Qt.ItemDataRole.UserRole + 2
@@ -113,6 +138,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tray_tooltip": "PC Cafe Launcher is running in the background.",
         "mode_easy": "Easy",
         "mode_advanced": "Advanced",
+        "icon_only_mode": "Icon-only mode",
+        "icon_only_exit": "Normal screen",
+        "icon_only_restore_tooltip": "Return to the normal launcher screen.",
         "hide_details": "Advanced",
         "show_details": "Easy",
         "add_program": "Add program or shortcut",
@@ -156,6 +184,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "status_skin_saved": "Skin saved",
         "status_detail_panel_hidden": "Easy mode",
         "status_detail_panel_shown": "Advanced mode",
+        "status_icon_only_on": "Icon-only mode. Shortcuts can only be launched.",
+        "status_icon_only_off": "Normal launcher screen restored.",
         "status_startup": "Windows startup {state}",
         "state_enabled": "enabled",
         "state_disabled": "disabled",
@@ -271,6 +301,19 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "open_location": "Open location",
         "load_error_title": "Load error",
         "load_error_message": "Could not read app list.\n\n{error}",
+        "save_error_title": "Save error",
+        "save_error_message": "Could not save app list.\n\n{error}",
+        "schema_blocked_title": "Newer app list format",
+        "schema_blocked_message": (
+            "This app list uses data format v{version}. This build supports v{supported}. "
+            "Update PC Cafe Launcher before editing this app list."
+        ),
+        "schema_save_blocked_title": "Save blocked",
+        "schema_save_blocked_message": (
+            "Saving is disabled because the app list uses data format v{version}. "
+            "This build supports v{supported}. Update PC Cafe Launcher before editing this app list."
+        ),
+        "status_open_location_error": "Could not open location: {error}",
     },
     "ko": {
         "search": "검색",
@@ -287,6 +330,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tray_tooltip": "PC Cafe Launcher가 백그라운드에서 실행 중입니다.",
         "mode_easy": "쉬움",
         "mode_advanced": "고급",
+        "icon_only_mode": "아이콘 전용 모드",
+        "icon_only_exit": "일반 화면으로",
+        "icon_only_restore_tooltip": "일반 런처 화면으로 돌아갑니다.",
         "hide_details": "고급",
         "show_details": "쉬움",
         "add_program": "프로그램 또는 바로가기 추가",
@@ -330,6 +376,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "status_skin_saved": "스킨 저장됨",
         "status_detail_panel_hidden": "쉬움 모드",
         "status_detail_panel_shown": "고급 모드",
+        "status_icon_only_on": "아이콘 전용 모드입니다. 바로가기 실행만 가능합니다.",
+        "status_icon_only_off": "일반 런처 화면으로 돌아왔습니다.",
         "status_startup": "Windows 자동 실행 {state}",
         "state_enabled": "켜짐",
         "state_disabled": "꺼짐",
@@ -445,6 +493,19 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "open_location": "위치 열기",
         "load_error_title": "불러오기 오류",
         "load_error_message": "앱 목록을 읽지 못했습니다.\n\n{error}",
+        "save_error_title": "저장 오류",
+        "save_error_message": "앱 목록을 저장하지 못했습니다.\n\n{error}",
+        "schema_blocked_title": "새 앱 목록 형식",
+        "schema_blocked_message": (
+            "이 앱 목록은 데이터 형식 v{version}을 사용합니다. 현재 빌드는 v{supported}까지 지원합니다. "
+            "앱 목록을 편집하기 전에 PC Cafe Launcher를 업데이트해 주세요."
+        ),
+        "schema_save_blocked_title": "저장 차단됨",
+        "schema_save_blocked_message": (
+            "앱 목록이 데이터 형식 v{version}을 사용하기 때문에 저장을 차단했습니다. "
+            "현재 빌드는 v{supported}까지 지원합니다. 앱 목록을 편집하기 전에 PC Cafe Launcher를 업데이트해 주세요."
+        ),
+        "status_open_location_error": "위치를 열지 못했습니다: {error}",
     },
 }
 
@@ -466,16 +527,16 @@ def set_dialog_button_texts(buttons: QDialogButtonBox, language: str) -> None:
 
 SKIN_PRESETS: dict[str, dict[str, str]] = {
     "Arcade Dark": {
-        "base": "#15171b",
-        "panel": "#20242a",
-        "panel_alt": "#111318",
-        "border": "#343b45",
-        "text": "#f2f4f8",
-        "muted": "#9aa7b5",
-        "button": "#2b3139",
-        "button_hover": "#35404b",
-        "selection": "#245f53",
-        "accent": "#50c498",
+        "base": "#0f1217",
+        "panel": "#1b2029",
+        "panel_alt": "#0a0c11",
+        "border": "#2d3641",
+        "text": "#f3f6fb",
+        "muted": "#93a2b3",
+        "button": "#242b34",
+        "button_hover": "#323c48",
+        "selection": "#1f6857",
+        "accent": "#4dd39d",
     },
     "Midnight Blue": {
         "base": "#111923",
@@ -640,10 +701,36 @@ def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
+def schema_version_value(data: dict[str, Any], default: int = 0) -> int:
+    value = data.get(SCHEMA_VERSION_KEY, default)
+    if isinstance(value, bool):
+        return default
+    try:
+        version = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(0, version)
+
+
+class UnsupportedAppListSchemaError(ValueError):
+    def __init__(self, version: int) -> None:
+        self.version = version
+        super().__init__(
+            f"Unsupported app list schema version: {version} "
+            f"(supported: {APP_LIST_SCHEMA_VERSION})"
+        )
+
+
+def store_capped_cache(cache: dict[Any, Any], key: Any, value: Any, limit: int) -> None:
+    cache[key] = value
+    while len(cache) > limit:
+        cache.pop(next(iter(cache)), None)
+
+
 @dataclass
 class SkinSettings:
     preset: str = "Arcade Dark"
-    accent: str = "#50c498"
+    accent: str = "#4dd39d"
     font_color: str = ""
     background_image: str = ""
     patch_file: str = ""
@@ -652,6 +739,7 @@ class SkinSettings:
     border_opacity: int = 100
     language: str = DEFAULT_LANGUAGE
     detail_panel_visible: bool = True
+    icon_only: bool = False
     icon_size: int = DEFAULT_ICON_SIZE
 
     @classmethod
@@ -660,31 +748,62 @@ class SkinSettings:
             return cls()
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return cls()
-            settings = cls()
-            for key in asdict(settings):
-                if key in data and data[key] is not None:
-                    setattr(settings, key, data[key])
-            settings.overlay = max(0, min(95, int(settings.overlay)))
-            settings.panel_opacity = max(0, min(100, int(settings.panel_opacity)))
-            settings.border_opacity = max(0, min(100, int(settings.border_opacity)))
-            if settings.preset not in SKIN_PRESETS:
-                settings.preset = "Arcade Dark"
-            if not is_hex_color(settings.accent):
-                settings.accent = SKIN_PRESETS[settings.preset]["accent"]
-            if settings.font_color and not is_hex_color(settings.font_color):
-                settings.font_color = ""
-            if settings.language not in SUPPORTED_LANGUAGES:
-                settings.language = DEFAULT_LANGUAGE
-            settings.detail_panel_visible = bool(settings.detail_panel_visible)
-            settings.icon_size = nearest_icon_size(settings.icon_size)
-            return settings
         except Exception:
             return cls()
+        if not isinstance(data, dict):
+            return cls()
+
+        defaults = cls()
+        settings = cls()
+
+        def text_value(key: str, default: str) -> str:
+            value = data.get(key, default)
+            return value if isinstance(value, str) else default
+
+        def int_value(key: str, default: int, low: int, high: int) -> int:
+            try:
+                value = int(data.get(key, default))
+            except (TypeError, ValueError):
+                value = default
+            return max(low, min(high, value))
+
+        def bool_value(key: str, default: bool) -> bool:
+            value = data.get(key, default)
+            if isinstance(value, bool):
+                return value
+            if isinstance(value, str):
+                normalized = value.strip().lower()
+                if normalized in {"1", "true", "yes", "on"}:
+                    return True
+                if normalized in {"0", "false", "no", "off"}:
+                    return False
+            return default
+
+        settings.preset = text_value("preset", defaults.preset)
+        if settings.preset not in SKIN_PRESETS:
+            settings.preset = defaults.preset
+        settings.accent = text_value("accent", defaults.accent)
+        if not is_hex_color(settings.accent):
+            settings.accent = SKIN_PRESETS[settings.preset]["accent"]
+        settings.font_color = text_value("font_color", defaults.font_color)
+        if settings.font_color and not is_hex_color(settings.font_color):
+            settings.font_color = defaults.font_color
+        settings.background_image = text_value("background_image", defaults.background_image)
+        settings.patch_file = text_value("patch_file", defaults.patch_file)
+        settings.overlay = int_value("overlay", defaults.overlay, 0, 95)
+        settings.panel_opacity = int_value("panel_opacity", defaults.panel_opacity, 0, 100)
+        settings.border_opacity = int_value("border_opacity", defaults.border_opacity, 0, 100)
+        settings.language = text_value("language", defaults.language)
+        if settings.language not in SUPPORTED_LANGUAGES:
+            settings.language = defaults.language
+        settings.detail_panel_visible = bool_value("detail_panel_visible", defaults.detail_panel_visible)
+        settings.icon_only = bool_value("icon_only", defaults.icon_only)
+        settings.icon_size = nearest_icon_size(data.get("icon_size", defaults.icon_size))
+        return settings
 
     def save(self, path: Path) -> None:
-        path.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
+        data = {SCHEMA_VERSION_KEY: SKIN_SETTINGS_SCHEMA_VERSION, **asdict(self)}
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def palette(self) -> dict[str, str]:
         values = dict(SKIN_PRESETS.get(self.preset, SKIN_PRESETS["Arcade Dark"]))
@@ -737,14 +856,35 @@ def nearest_icon_size(value: Any) -> int:
     return min(ICON_SIZE_STEPS, key=lambda step: abs(step - size))
 
 
-def background_image_path(value: str) -> Path | None:
-    image_path = value.strip()
-    if not image_path:
+def is_app_relative_path(path: Path, root: Path | None = None) -> bool:
+    root = root or APP_DIR.resolve()
+    try:
+        path.resolve().relative_to(root)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def existing_path(value: str, *, allow_external_absolute: bool = False) -> Path | None:
+    raw_path = value.strip()
+    if not raw_path:
         return None
-    path = Path(image_path)
+    path = Path(raw_path)
     if not path.is_absolute():
         path = APP_DIR / path
-    return path if path.exists() else None
+        if not is_app_relative_path(path):
+            return None
+    elif not allow_external_absolute and not is_app_relative_path(path):
+        return None
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return None
+    return resolved if resolved.exists() else None
+
+
+def background_image_path(value: str) -> Path | None:
+    return existing_path(value, allow_external_absolute=True)
 
 
 def app_relative_path(path: Path) -> str:
@@ -772,7 +912,12 @@ def load_skin_patch(value: str) -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    schema = data.get("schema")
+    if schema is not None and schema != SKIN_PATCH_SCHEMA:
+        return {}
+    return data
 
 
 def skin_patch_requires_fixed_window(value: str) -> bool:
@@ -868,13 +1013,7 @@ def alpha_patch_value(values: dict[str, Any], key: str, default: int) -> int:
 
 
 def skin_asset_path(value: str) -> Path | None:
-    asset_path = value.strip()
-    if not asset_path:
-        return None
-    path = Path(asset_path)
-    if not path.is_absolute():
-        path = APP_DIR / path
-    return path if path.exists() else None
+    return existing_path(value, allow_external_absolute=False)
 
 
 def launcher_icon_path() -> Path | None:
@@ -1240,14 +1379,17 @@ def steam_process_running() -> bool:
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         result = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq steam.exe"],
+            ["tasklist", "/FI", "IMAGENAME eq steam.exe", "/FO", "CSV", "/NH"],
             capture_output=True,
             text=True,
             timeout=3,
             creationflags=creationflags,
             check=False,
         )
-        return "steam.exe" in result.stdout.lower()
+        for row in csv.reader(result.stdout.splitlines()):
+            if row and row[0].strip().lower() == "steam.exe":
+                return True
+        return False
     except Exception:
         return False
 
@@ -1289,7 +1431,7 @@ def steam_login_users(steam_roots: list[Path]) -> list[dict[str, str]]:
 def steam_login_status() -> dict[str, Any]:
     roots = candidate_steam_roots()
     users = steam_login_users(roots)
-    recent = next((user for user in users if user["most_recent"] == "1"), users[0] if users else None)
+    recent = next((user for user in users if user["most_recent"] == "1"), None)
     running = steam_process_running()
     likely_available = bool(recent and (running or recent["allow_auto_login"] == "1"))
     return {
@@ -1350,11 +1492,26 @@ class LauncherStore:
         self.data_path = data_path
         self.items: list[LauncherItem] = []
         self._items_by_id: dict[str, LauncherItem] = {}
+        self._unsupported_schema_version: int | None = None
 
     def rebuild_index(self) -> None:
         self._items_by_id = {item.id: item for item in self.items}
 
+    def _items_data_from_json(self, data: Any) -> list[Any]:
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            version = schema_version_value(data, APP_LIST_SCHEMA_VERSION)
+            if version > APP_LIST_SCHEMA_VERSION:
+                raise UnsupportedAppListSchemaError(version)
+            items = data.get("items", [])
+            if not isinstance(items, list):
+                raise ValueError("App list 'items' must be a list.")
+            return items
+        raise ValueError("App list JSON must be a list or an object.")
+
     def load(self) -> None:
+        self._unsupported_schema_version = None
         if not self.data_path.exists():
             self.items = []
             self.rebuild_index()
@@ -1363,9 +1520,28 @@ class LauncherStore:
         try:
             raw = self.data_path.read_text(encoding="utf-8")
             data = json.loads(raw) if raw.strip() else []
-            self.items = [LauncherItem.from_dict(item) for item in data if isinstance(item, dict)]
+            items_data = self._items_data_from_json(data)
+            self.items = [LauncherItem.from_dict(item) for item in items_data if isinstance(item, dict)]
+            self.rebuild_index()
+        except UnsupportedAppListSchemaError as exc:
+            self._unsupported_schema_version = exc.version
+            QMessageBox.warning(
+                None,
+                tr_text("schema_blocked_title"),
+                tr_text(
+                    "schema_blocked_message",
+                    version=exc.version,
+                    supported=APP_LIST_SCHEMA_VERSION,
+                ),
+            )
+            self.items = []
             self.rebuild_index()
         except Exception as exc:
+            try:
+                backup_path = self.data_path.with_name(f"{self.data_path.name}.bak")
+                shutil.copy2(self.data_path, backup_path)
+            except Exception:
+                pass
             QMessageBox.warning(
                 None,
                 tr_text("load_error_title"),
@@ -1375,9 +1551,48 @@ class LauncherStore:
             self.rebuild_index()
 
     def save(self) -> None:
+        if self._unsupported_schema_version is not None:
+            QMessageBox.warning(
+                None,
+                tr_text("schema_save_blocked_title"),
+                tr_text(
+                    "schema_save_blocked_message",
+                    version=self._unsupported_schema_version,
+                    supported=APP_LIST_SCHEMA_VERSION,
+                ),
+            )
+            return
         self.rebuild_index()
-        data = [asdict(item) for item in self.items]
-        self.data_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        data = {
+            SCHEMA_VERSION_KEY: APP_LIST_SCHEMA_VERSION,
+            "items": [asdict(item) for item in self.items],
+        }
+        temp_name = ""
+        try:
+            self.data_path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=str(self.data_path.parent),
+                prefix=f".{self.data_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temp_file:
+                temp_name = temp_file.name
+                json.dump(data, temp_file, ensure_ascii=False, indent=2)
+                temp_file.write("\n")
+            os.replace(temp_name, self.data_path)
+        except Exception as exc:
+            if temp_name:
+                try:
+                    Path(temp_name).unlink(missing_ok=True)
+                except Exception:
+                    pass
+            QMessageBox.warning(
+                None,
+                tr_text("save_error_title"),
+                tr_text("save_error_message", error=exc),
+            )
 
     def get(self, item_id: str | None) -> LauncherItem | None:
         if not item_id:
@@ -1660,12 +1875,12 @@ class IconOnlyItemDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if selected or hovered:
             fill = qcolor(palette["selection"] if selected else palette["button_hover"])
-            fill.setAlpha(210 if selected else 120)
+            fill.setAlpha(215 if selected else 90)
             border = qcolor(palette["selection_border"] if selected else palette["accent"])
-            border.setAlpha(220 if selected else 130)
-            painter.setPen(border)
+            border.setAlpha(235 if selected else 120)
+            painter.setPen(QPen(border, 2 if selected else 1))
             painter.setBrush(fill)
-            painter.drawRoundedRect(item_rect, 8, 8)
+            painter.drawRoundedRect(item_rect.adjusted(1, 1, -1, -1) if selected else item_rect, 9, 9)
 
         icon = index.data(Qt.ItemDataRole.DecorationRole)
         if isinstance(icon, QIcon) and not icon.isNull():
@@ -1732,7 +1947,12 @@ class AppListWidget(QListWidget):
     def is_add_action_item(self, item: QListWidgetItem | None) -> bool:
         return bool(item is not None and item.data(ADD_ACTION_ROLE))
 
+    def icon_only_active(self) -> bool:
+        return bool(getattr(self.window(), "icon_only", False))
+
     def trigger_add_action(self) -> None:
+        if self.icon_only_active():
+            return
         window = self.window()
         if hasattr(window, "add_files_dialog"):
             window.add_files_dialog()
@@ -1765,6 +1985,8 @@ class AppListWidget(QListWidget):
         return favorite_rect.adjusted(-7, -7, 7, 7)
 
     def favorite_badge_item_at(self, point: QPoint) -> QListWidgetItem | None:
+        if self.icon_only_active():
+            return None
         item = self.itemAt(point)
         if item is None:
             return None
@@ -1832,6 +2054,14 @@ class AppListWidget(QListWidget):
 
     def keyPressEvent(self, event) -> None:  # noqa: ANN001
         if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space}:
+            if self.icon_only_active():
+                current = self.currentItem()
+                if current is not None and not self.is_add_action_item(current):
+                    window = self.window()
+                    if hasattr(window, "launch_selected"):
+                        window.launch_selected()
+                        event.accept()
+                        return
             if self.is_add_action_item(self.currentItem()):
                 self.trigger_add_action()
                 event.accept()
@@ -1839,6 +2069,9 @@ class AppListWidget(QListWidget):
         super().keyPressEvent(event)
 
     def dragEnterEvent(self, event) -> None:  # noqa: ANN001
+        if self.icon_only_active():
+            event.ignore()
+            return
         if dropped_local_paths(event.mimeData()):
             self.set_drag_highlight_active(True)
             event.acceptProposedAction()
@@ -1846,6 +2079,9 @@ class AppListWidget(QListWidget):
             super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event) -> None:  # noqa: ANN001
+        if self.icon_only_active():
+            event.ignore()
+            return
         if dropped_local_paths(event.mimeData()):
             self.set_drag_highlight_active(True)
             event.acceptProposedAction()
@@ -1857,6 +2093,10 @@ class AppListWidget(QListWidget):
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event) -> None:  # noqa: ANN001
+        if self.icon_only_active():
+            self.set_drag_highlight_active(False)
+            event.ignore()
+            return
         self.set_drag_highlight_active(False)
         window = self.window()
         paths = dropped_local_paths(event.mimeData())
@@ -2638,6 +2878,8 @@ class MainWindow(QMainWindow):
         self.skin = SkinSettings.load(SKIN_PATH)
         self.icon_provider = QFileIconProvider()
         self.selected_id: str | None = None
+        self.icon_only = bool(self.skin.icon_only)
+        self.pre_icon_only_size: QSize | None = None
         self.path_manually_edited = False
         self.language_actions: dict[str, QAction] = {}
         self.field_labels: dict[str, QLabel] = {}
@@ -2659,6 +2901,7 @@ class MainWindow(QMainWindow):
         self.tray_restore_action: QAction | None = None
         self.tray_exit_action: QAction | None = None
         self.loading_overlay: LoadingOverlay | None = None
+        self._resize_animation: QPropertyAnimation | None = None
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setSingleShot(True)
         self.refresh_timer.setInterval(140)
@@ -2680,7 +2923,9 @@ class MainWindow(QMainWindow):
         self.refresh_categories()
         self.refresh_list()
         self.set_detail_enabled(False)
-        if not self.skin.detail_panel_visible:
+        if self.icon_only:
+            self.apply_icon_only_mode(True, save=False, show_status=False)
+        elif not self.skin.detail_panel_visible:
             self.resize_for_detail_panel(False)
 
     def setup_tray_icon(self) -> None:
@@ -2757,6 +3002,16 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, watched: QObject, event) -> bool:  # noqa: ANN001
         event_type = event.type()
+        if self.icon_only and event_type in {
+            QEvent.Type.DragEnter,
+            QEvent.Type.DragMove,
+            QEvent.Type.Drop,
+            QEvent.Type.DragLeave,
+        }:
+            if hasattr(self, "list_widget"):
+                self.list_widget.set_drag_highlight_active(False)
+            return super().eventFilter(watched, event)
+
         if event_type in {QEvent.Type.DragEnter, QEvent.Type.DragMove}:
             paths = dropped_local_paths(event.mimeData())
             if paths:
@@ -2779,7 +3034,18 @@ class MainWindow(QMainWindow):
 
         return super().eventFilter(watched, event)
 
+    def keyPressEvent(self, event) -> None:  # noqa: ANN001
+        if self.icon_only and event.key() == Qt.Key.Key_Escape:
+            self.apply_icon_only_mode(False, save=True, show_status=True)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def dragEnterEvent(self, event) -> None:  # noqa: ANN001
+        if self.icon_only:
+            self.list_widget.set_drag_highlight_active(False)
+            event.ignore()
+            return
         if dropped_local_paths(event.mimeData()):
             self.list_widget.set_drag_highlight_active(True)
             event.acceptProposedAction()
@@ -2787,6 +3053,10 @@ class MainWindow(QMainWindow):
         super().dragEnterEvent(event)
 
     def dragMoveEvent(self, event) -> None:  # noqa: ANN001
+        if self.icon_only:
+            self.list_widget.set_drag_highlight_active(False)
+            event.ignore()
+            return
         if dropped_local_paths(event.mimeData()):
             self.list_widget.set_drag_highlight_active(True)
             event.acceptProposedAction()
@@ -2795,6 +3065,9 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, event) -> None:  # noqa: ANN001
         self.list_widget.set_drag_highlight_active(False)
+        if self.icon_only:
+            event.ignore()
+            return
         paths = dropped_local_paths(event.mimeData())
         if paths:
             self.add_paths(paths)
@@ -2910,6 +3183,9 @@ class MainWindow(QMainWindow):
         self.startup_action.setCheckable(True)
         self.startup_action.setChecked(is_startup_enabled())
         self.startup_action.setEnabled(WINDOWS)
+        self.icon_only_action = QAction("Icon-only mode", self)
+        self.icon_only_action.setCheckable(True)
+        self.icon_only_action.setChecked(self.icon_only)
         self.language_menu = QMenu(self.edit_button)
         for code, label in SUPPORTED_LANGUAGES.items():
             action = QAction(label, self)
@@ -2921,6 +3197,8 @@ class MainWindow(QMainWindow):
         self.edit_menu.addAction(self.add_uri_action)
         self.edit_menu.addAction(self.steam_status_action)
         self.edit_menu.addMenu(self.language_menu)
+        self.edit_menu.addSeparator()
+        self.edit_menu.addAction(self.icon_only_action)
         self.edit_menu.addSeparator()
         self.edit_menu.addAction(self.remove_action)
         self.edit_menu.addSeparator()
@@ -3013,6 +3291,13 @@ class MainWindow(QMainWindow):
         self.close_button.setObjectName("windowCloseButton")
         self.close_button.setFixedSize(36, 32)
         self.close_button.setToolTip(self.t("close"))
+        self.icon_only_restore_button = QPushButton()
+        self.icon_only_restore_button.setObjectName("iconOnlyRestoreButton")
+        self.icon_only_restore_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_TitleBarNormalButton))
+        self.icon_only_restore_button.setFixedSize(36, 32)
+        self.icon_only_restore_button.setToolTip(self.t("icon_only_restore_tooltip"))
+        self.icon_only_restore_button.setVisible(False)
+        layout.addWidget(self.icon_only_restore_button)
         layout.addWidget(self.close_button)
 
         return bar
@@ -3227,7 +3512,7 @@ class MainWindow(QMainWindow):
             width = max(1, int(width * scale))
             height = max_height
         icon = (QIcon(pixmap), QSize(width, height))
-        self.asset_button_icon_cache[cache_key] = icon
+        store_capped_cache(self.asset_button_icon_cache, cache_key, icon, BUTTON_ICON_CACHE_LIMIT)
         return icon
 
     def _button_icon_size(self, max_height: int, minimum: int = STANDARD_FALLBACK_ICON_SIZE) -> int:
@@ -3286,6 +3571,37 @@ class MainWindow(QMainWindow):
         painter.drawPolygon(points)
         painter.setBrush(cutout)
         painter.drawEllipse(QPointF(center, center), size * 0.13, size * 0.13)
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _icon_only_mode_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = self._button_icon_size(max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        text, accent, button, panel_alt, _muted = self._palette_icon_colors()
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        margin = max(3, size // 7)
+        rect = QRect(margin, margin, size - margin * 2, size - margin * 2)
+        painter.setBrush(panel_alt)
+        painter.setPen(QPen(accent, max(1.4, size / 15)))
+        painter.drawRoundedRect(rect, max(4, size // 8), max(4, size // 8))
+
+        dot_size = max(3, size // 6)
+        gap = max(3, size // 8)
+        start_x = rect.left() + max(4, size // 5)
+        start_y = rect.top() + max(4, size // 5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for row in range(2):
+            for column in range(2):
+                dot_rect = QRect(start_x + column * (dot_size + gap), start_y + row * (dot_size + gap), dot_size, dot_size)
+                painter.setBrush(accent if row == 0 and column == 0 else text)
+                painter.drawRoundedRect(dot_rect, max(2, dot_size // 3), max(2, dot_size // 3))
+
+        painter.setBrush(button)
+        handle_rect = QRect(rect.right() - max(5, size // 5), rect.top() + max(5, size // 5), max(3, size // 8), rect.height() - max(10, size // 3))
+        painter.drawRoundedRect(handle_rect, max(2, size // 18), max(2, size // 18))
         painter.end()
         return QIcon(pixmap), QSize(size, size)
 
@@ -3671,6 +3987,8 @@ class MainWindow(QMainWindow):
             icon = self._letter_badge_icon("A", max_height)
         elif key == "edit":
             icon = self._gear_button_icon(max_height)
+        elif key == "icon_only_mode":
+            icon = self._icon_only_mode_button_icon(max_height)
         elif key == "add_grid_item":
             icon = self._add_grid_item_icon(max_height)
         elif key == "import_steam":
@@ -3693,7 +4011,7 @@ class MainWindow(QMainWindow):
             icon = self._steam_status_button_icon(max_height)
 
         if icon is not None:
-            self.generated_button_icon_cache[cache_key] = icon
+            store_capped_cache(self.generated_button_icon_cache, cache_key, icon, BUTTON_ICON_CACHE_LIMIT)
         return icon
 
     def _apply_button_visual(
@@ -3818,6 +4136,7 @@ class MainWindow(QMainWindow):
         actions = [
             (self.add_uri_action, "add_uri", QStyle.StandardPixmap.SP_DialogOpenButton),
             (self.steam_status_action, "steam_status", QStyle.StandardPixmap.SP_DialogApplyButton),
+            (self.icon_only_action, "icon_only_mode", QStyle.StandardPixmap.SP_TitleBarNormalButton),
             (self.remove_action, "remove_selected", QStyle.StandardPixmap.SP_TrashIcon),
             (self.startup_action, "startup", QStyle.StandardPixmap.SP_BrowserReload),
         ]
@@ -3840,10 +4159,14 @@ class MainWindow(QMainWindow):
         self.steam_status_action.triggered.connect(self.show_steam_login_status)
         self.remove_action.triggered.connect(self.remove_selected)
         self.startup_action.triggered.connect(self.toggle_startup)
+        self.icon_only_action.toggled.connect(lambda checked: self.apply_icon_only_mode(checked, save=True, show_status=True))
         self.skin_button.clicked.connect(self.open_skin_dialog)
         self.detail_toggle_button.toggled.connect(self.toggle_detail_panel)
         self.icon_size_decrease_button.clicked.connect(lambda: self.adjust_icon_size(-1))
         self.icon_size_increase_button.clicked.connect(lambda: self.adjust_icon_size(1))
+        self.icon_only_restore_button.clicked.connect(
+            lambda: self.apply_icon_only_mode(False, save=True, show_status=True)
+        )
         self.close_button.clicked.connect(self.show_close_options)
         self.list_widget.currentItemChanged.connect(self.on_selection_changed)
         self.list_widget.itemDoubleClicked.connect(self.on_list_item_double_clicked)
@@ -3892,7 +4215,7 @@ class MainWindow(QMainWindow):
         icon_size = nearest_icon_size(self.skin.icon_size)
         icon_index = self.icon_size_index()
         if category_data in ("", None, "__all__"):
-            category_status = category_text or self.t("filter_all")
+            category_status = self.t("filter_all")
         else:
             category_status = category_text or self.t("filter_all")
 
@@ -3991,6 +4314,9 @@ class MainWindow(QMainWindow):
         self.close_button.setToolTip(self.t("close"))
         self.close_button.setStatusTip(self.t("close"))
         self.close_button.setAccessibleName(self.t("close"))
+        self.icon_only_restore_button.setToolTip(self.t("icon_only_restore_tooltip"))
+        self.icon_only_restore_button.setStatusTip(self.t("icon_only_restore_tooltip"))
+        self.icon_only_restore_button.setAccessibleName(self.t("icon_only_exit"))
         if self.tray_icon is not None:
             self.tray_icon.setToolTip(self.t("tray_tooltip"))
         if self.tray_restore_action is not None:
@@ -4015,6 +4341,8 @@ class MainWindow(QMainWindow):
 
         self.add_uri_action.setText(self.t("add_uri"))
         self.steam_status_action.setText(self.t("steam_status"))
+        self.icon_only_action.setText(self.t("icon_only_mode"))
+        self.icon_only_action.setChecked(self.icon_only)
         self.remove_action.setText(self.t("remove_selected"))
         self.startup_action.setText(self.t("startup"))
         self.language_menu.setTitle(self.t("language"))
@@ -4157,7 +4485,27 @@ class MainWindow(QMainWindow):
     def update_window_minimum_for_detail_state(self) -> None:
         self.apply_window_resize_policy()
 
-    def resize_for_detail_panel(self, visible: bool, base_width: int | None = None) -> None:
+    def _stop_window_resize_animation(self) -> None:
+        animation = self._resize_animation
+        if animation is not None:
+            animation.stop()
+
+    def _animate_window_resize(self, target_size: QSize) -> None:
+        if target_size == self.size():
+            self._stop_window_resize_animation()
+            return
+        animation = self._resize_animation
+        if animation is None:
+            animation = QPropertyAnimation(self, b"size", self)
+            animation.setDuration(200)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._resize_animation = animation
+        animation.stop()
+        animation.setStartValue(self.size())
+        animation.setEndValue(target_size)
+        animation.start()
+
+    def resize_for_detail_panel(self, visible: bool, base_width: int | None = None, animate: bool = False) -> None:
         self.update_window_minimum_for_detail_state()
         if self.fixed_size_skin_active():
             return
@@ -4166,20 +4514,45 @@ class MainWindow(QMainWindow):
 
         delta = self.detail_panel_delta_width()
         width = self.width() if base_width is None else base_width
+        animation = self._resize_animation
+        if animation is not None and animation.state() == QPropertyAnimation.State.Running:
+            # Mid-animation toggle: base the new target on where the previous
+            # animation was heading, not the transient current width.
+            end_value = animation.endValue()
+            if isinstance(end_value, QSize):
+                width = end_value.width()
         target_width = width + delta if visible else width - delta
         target_width = max(self.minimumWidth(), target_width)
         screen = self.screen()
         if screen is not None:
             target_width = min(target_width, screen.availableGeometry().width())
-        self.resize(target_width, self.height())
+        target_size = QSize(target_width, self.height())
+        if animate and self.isVisible():
+            self._animate_window_resize(target_size)
+        else:
+            self._stop_window_resize_animation()
+            self.resize(target_size)
 
     def apply_detail_panel_visibility(
         self,
         save: bool = False,
         show_status: bool = False,
         resize_window: bool = False,
+        animate: bool = False,
     ) -> None:
         visible = bool(self.skin.detail_panel_visible)
+        if self.icon_only:
+            self.detail_panel.setVisible(False)
+            self.compact_action_bar.setVisible(False)
+            self.detail_toggle_button.blockSignals(True)
+            self.detail_toggle_button.setChecked(visible)
+            self.detail_toggle_button.setText(self.t("mode_advanced") if visible else self.t("mode_easy"))
+            self.detail_toggle_button.blockSignals(False)
+            self.update_toolbar_mode_style(visible)
+            if save:
+                self.skin.save(SKIN_PATH)
+            return
+
         base_width = self.width()
         self.detail_panel.setVisible(visible)
         self.compact_action_bar.setVisible(not visible)
@@ -4189,7 +4562,7 @@ class MainWindow(QMainWindow):
         self.detail_toggle_button.blockSignals(False)
         self.update_toolbar_mode_style(visible)
         if resize_window:
-            self.resize_for_detail_panel(visible, base_width)
+            self.resize_for_detail_panel(visible, base_width, animate=animate)
         else:
             self.update_window_minimum_for_detail_state()
         self.root_widget.update()
@@ -4201,7 +4574,78 @@ class MainWindow(QMainWindow):
 
     def toggle_detail_panel(self, checked: bool) -> None:
         self.skin.detail_panel_visible = bool(checked)
-        self.apply_detail_panel_visibility(save=True, show_status=True, resize_window=True)
+        self.apply_detail_panel_visibility(save=True, show_status=True, resize_window=True, animate=True)
+
+    def apply_icon_only_mode(
+        self,
+        active: bool,
+        save: bool = False,
+        show_status: bool = False,
+        resize_window: bool = True,
+    ) -> None:
+        active = bool(active)
+        was_active = self.icon_only
+        if active and not was_active:
+            self.pre_icon_only_size = self.size()
+        self.icon_only = active
+        self.skin.icon_only = active
+
+        self.icon_only_action.blockSignals(True)
+        self.icon_only_action.setChecked(active)
+        self.icon_only_action.blockSignals(False)
+
+        self.icon_only_restore_button.setVisible(active)
+        self.side_toolbar.setVisible(not active)
+        self.list_widget.setAcceptDrops(not active)
+        self.list_widget.viewport().setAcceptDrops(not active)
+        self.list_widget.set_drag_highlight_active(False)
+
+        if active:
+            self.detail_panel.setVisible(False)
+            self.compact_action_bar.setVisible(False)
+            self.statusBar().setVisible(False)
+            if self.fixed_size_skin_active():
+                self.apply_window_resize_policy()
+            else:
+                self.statusBar().setSizeGripEnabled(False)
+                self.setMaximumSize(16777215, 16777215)
+                toolbar_width = self.side_toolbar.width() or self.side_toolbar.minimumWidth()
+                target_min_width = max(520, self.collapsed_min_width - toolbar_width - self.body_row.spacing())
+                self.setMinimumSize(target_min_width, self.minimum_window_height)
+                if resize_window and not self.isMaximized() and not self.isFullScreen():
+                    easy_size = self.fixed_window_size_for_detail_state(False)
+                    target_width = max(target_min_width, easy_size.width() - toolbar_width - self.body_row.spacing())
+                    screen = self.screen()
+                    if screen is not None:
+                        target_width = min(target_width, screen.availableGeometry().width())
+                    self.resize(target_width, max(self.height(), self.minimum_window_height))
+            self.refresh_list()
+            if show_status:
+                self.statusBar().showMessage(self.t("status_icon_only_on"))
+        else:
+            restore_size = self.pre_icon_only_size
+            self.pre_icon_only_size = None
+            self.side_toolbar.setVisible(True)
+            self.statusBar().setVisible(True)
+            self.apply_detail_panel_visibility(save=False, show_status=False, resize_window=resize_window and restore_size is None)
+            if (
+                resize_window
+                and restore_size is not None
+                and not self.fixed_size_skin_active()
+                and not self.isMaximized()
+                and not self.isFullScreen()
+            ):
+                self.resize(
+                    max(self.minimumWidth(), restore_size.width()),
+                    max(self.minimumHeight(), restore_size.height()),
+                )
+            self.refresh_list()
+            if show_status:
+                self.statusBar().showMessage(self.t("status_icon_only_off"))
+
+        self.root_widget.update()
+        if save:
+            self.skin.save(SKIN_PATH)
 
     def set_language(self, language: str) -> None:
         if language not in SUPPORTED_LANGUAGES:
@@ -4347,6 +4791,7 @@ class MainWindow(QMainWindow):
             button.setFixedSize(QSize(toolbar_button_size, toolbar_button_size))
         close_size = max(32, min(48, toolbar_height))
         self.close_button.setFixedSize(QSize(close_size, close_size))
+        self.icon_only_restore_button.setFixedSize(QSize(close_size, close_size))
         self.update_toolbar_mode_style(bool(self.skin.detail_panel_visible))
         self.search_edit.setMinimumHeight(toolbar_height)
         self.category_filter.setMinimumHeight(toolbar_height)
@@ -4357,6 +4802,8 @@ class MainWindow(QMainWindow):
         self.apply_detail_button_visuals()
         self.apply_compact_button_visuals()
         self.update_remove_controls(self.store.get(self.selected_id))
+        if self.icon_only:
+            self.apply_icon_only_mode(True, save=False, show_status=False, resize_window=False)
 
     def toggle_startup(self, checked: bool) -> None:
         try:
@@ -4450,7 +4897,8 @@ class MainWindow(QMainWindow):
 
         self.prune_item_caches()
         self.list_widget.clear()
-        self.list_widget.addItem(self.create_add_list_item())
+        if not self.icon_only:
+            self.list_widget.addItem(self.create_add_list_item())
         filtered = []
         for item in self.store.items:
             haystack = self.cached_item_search_text(item)
@@ -4474,9 +4922,10 @@ class MainWindow(QMainWindow):
             tooltip_parts = [item.name, item.category, item.path]
             if item.favorite:
                 tooltip_parts.insert(1, self.t("favorite"))
-            tooltip_parts.append(self.t("favorite_badge_hint"))
+            if not self.icon_only:
+                tooltip_parts.append(self.t("favorite_badge_hint"))
             list_item.setToolTip("\n".join(part for part in tooltip_parts if part))
-            list_item.setStatusTip(self.t("favorite_badge_hint"))
+            list_item.setStatusTip("" if self.icon_only else self.t("favorite_badge_hint"))
             self.list_widget.addItem(list_item)
             if item.id == selected_id:
                 list_item.setSelected(True)
@@ -4511,7 +4960,7 @@ class MainWindow(QMainWindow):
                 else:
                     icon = self.icon_provider.icon(QFileInfo(candidate))
                 if not icon.isNull():
-                    self.icon_cache[cache_key] = icon
+                    store_capped_cache(self.icon_cache, cache_key, icon, ICON_CACHE_LIMIT)
             if not icon.isNull():
                 return icon
 
@@ -4558,7 +5007,7 @@ class MainWindow(QMainWindow):
         painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, letter)
         painter.end()
         icon = QIcon(pixmap)
-        self.fallback_icon_cache[cache_key] = icon
+        store_capped_cache(self.fallback_icon_cache, cache_key, icon, FALLBACK_ICON_CACHE_LIMIT)
         return icon
 
     def on_selection_changed(self, current: QListWidgetItem | None, previous: QListWidgetItem | None) -> None:
@@ -4963,11 +5412,15 @@ class MainWindow(QMainWindow):
         path = Path(item.shortcut_path or item.path)
         if not path.exists():
             return
-        if WINDOWS and path.is_file():
-            subprocess.Popen(["explorer.exe", f'/select,"{path}"'])
-        else:
-            folder = path.parent if path.is_file() else path
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        try:
+            if WINDOWS and path.is_file():
+                target = str(path.resolve())
+                subprocess.Popen(f'explorer.exe /select,"{target}"')
+            else:
+                folder = path.parent if path.is_file() else path
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder.resolve())))
+        except Exception as exc:
+            self.statusBar().showMessage(self.t("status_open_location_error", error=exc))
 
     def browse_path(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -4993,13 +5446,12 @@ class MainWindow(QMainWindow):
                     self.icon_path_edit.setText(icon_path)
                 elif not self.icon_path_edit.text().strip():
                     self.icon_path_edit.setText(path)
-                return
-
-            self.path_edit.setText(path)
-            if not self.working_dir_edit.text().strip():
-                self.working_dir_edit.setText(str(Path(path).parent))
-            if not self.icon_path_edit.text().strip():
-                self.icon_path_edit.setText(path)
+            else:
+                self.path_edit.setText(path)
+                if not self.working_dir_edit.text().strip():
+                    self.working_dir_edit.setText(str(Path(path).parent))
+                if not self.icon_path_edit.text().strip():
+                    self.icon_path_edit.setText(path)
         self.path_manually_edited = False
 
     def browse_shortcut(self) -> None:
@@ -5047,6 +5499,34 @@ class MainWindow(QMainWindow):
     def open_context_menu(self, point: QPoint) -> None:
         list_item = self.list_widget.itemAt(point)
         if not list_item:
+            if self.icon_only:
+                menu = QMenu(self)
+                exit_icon_only_action = QAction(
+                    self.style().standardIcon(QStyle.StandardPixmap.SP_TitleBarNormalButton),
+                    self.t("icon_only_exit"),
+                    self,
+                )
+                exit_icon_only_action.triggered.connect(
+                    lambda: self.apply_icon_only_mode(False, save=True, show_status=True)
+                )
+                menu.addAction(exit_icon_only_action)
+                menu.exec(self.list_widget.mapToGlobal(point))
+            return
+        if self.icon_only:
+            self.list_widget.setCurrentItem(list_item)
+            menu = QMenu(self)
+            run_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay), self.t("run"), self)
+            exit_icon_only_action = QAction(
+                self.style().standardIcon(QStyle.StandardPixmap.SP_TitleBarNormalButton),
+                self.t("icon_only_exit"),
+                self,
+            )
+            run_action.triggered.connect(self.launch_selected)
+            exit_icon_only_action.triggered.connect(lambda: self.apply_icon_only_mode(False, save=True, show_status=True))
+            menu.addAction(run_action)
+            menu.addSeparator()
+            menu.addAction(exit_icon_only_action)
+            menu.exec(self.list_widget.mapToGlobal(point))
             return
         if list_item.data(ADD_ACTION_ROLE):
             menu = QMenu(self)
@@ -5105,6 +5585,15 @@ class MainWindow(QMainWindow):
 def rgba(value: str, alpha: int) -> str:
     color = qcolor(value)
     return f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
+
+
+def shade(value: str, percent: int) -> str:
+    color = qcolor(value)
+    if percent > 100:
+        return color.lighter(percent).name()
+    if percent < 100:
+        return color.darker(round(10000 / max(1, percent))).name()
+    return color.name()
 
 
 def border_image_rule(value: str, border: int) -> str:
@@ -5169,7 +5658,6 @@ def apply_style(app: QApplication, skin: SkinSettings | None = None) -> None:
     detail_bg = rgba(palette["panel"], detail_alpha)
     input_bg = rgba(palette["panel_alt"], input_alpha)
     list_bg = rgba(palette["base"], list_alpha)
-    button_bg = rgba(palette["button"], button_alpha)
     button_hover = rgba(palette["button_hover"], button_hover_alpha)
     disabled_bg = rgba(palette["panel"], disabled_alpha)
     status_bg = rgba(palette["base"], status_alpha)
@@ -5247,17 +5735,26 @@ def apply_style(app: QApplication, skin: SkinSettings | None = None) -> None:
             {button_image}
         """
     else:
+        button_top = shade(palette["button"], 118)
+        button_bottom = shade(palette["button"], 92)
+        button_hover_top = shade(palette["button_hover"], 120)
+        button_hover_bottom = shade(palette["button_hover"], 96)
         button_style = f"""
-            background: {button_bg};
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                stop:0 {button_top}, stop:1 {button_bottom});
             border: {button_border_width}px solid {border_color};
             border-radius: {button_radius}px;
             padding: 7px 10px;
         """
         button_hover_style = f"""
-            background: {button_hover};
+            background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                stop:0 {button_hover_top}, stop:1 {button_hover_bottom});
             border-color: {accent_border};
         """
-        button_pressed_style = f"background: {palette['selection']};"
+        button_pressed_style = f"""
+            background: {shade(palette["selection"], 92)};
+            border-color: {selection_border};
+        """
         disabled_button_style = f"""
             background: {disabled_bg};
             border-color: {disabled_border};
@@ -5274,6 +5771,19 @@ def apply_style(app: QApplication, skin: SkinSettings | None = None) -> None:
             background: {selection_bg};
             border: {selection_border_width}px solid {selection_border};
         """
+
+    if has_image:
+        detail_panel_bg = detail_bg
+        list_panel_bg = list_bg
+    else:
+        detail_panel_bg = (
+            f"qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+            f"stop:0 {shade(palette['panel'], 108)}, stop:1 {shade(palette['panel'], 96)})"
+        )
+        list_panel_bg = (
+            f"qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+            f"stop:0 {shade(palette['base'], 114)}, stop:1 {palette['base']})"
+        )
 
     app.setStyle("Fusion")
     app.setStyleSheet(
@@ -5367,7 +5877,7 @@ def apply_style(app: QApplication, skin: SkinSettings | None = None) -> None:
             padding: 0;
         }}
         QFrame#detailPanel {{
-            background: {detail_bg};
+            background: {detail_panel_bg};
             border: {panel_border_width}px solid {border_color};
             border-radius: {panel_radius}px;
         }}
@@ -5460,7 +5970,7 @@ def apply_style(app: QApplication, skin: SkinSettings | None = None) -> None:
             color: {palette["text"]};
         }}
         QListWidget#appList {{
-            background: {list_bg};
+            background: {list_panel_bg};
             border: {panel_border_width}px solid {border_color};
             border-radius: {list_radius}px;
             padding: 10px;
@@ -5557,11 +6067,15 @@ def apply_style(app: QApplication, skin: SkinSettings | None = None) -> None:
 
 def main() -> int:
     configure_windows_app_id()
-    app = QApplication(sys.argv)
+    icon_only_start = "--icon-only" in sys.argv
+    qt_args = [arg for arg in sys.argv if arg != "--icon-only"]
+    app = QApplication(qt_args)
     apply_launcher_icon(app)
     apply_style(app)
     window = MainWindow()
     apply_launcher_icon(app, window)
+    if icon_only_start:
+        window.apply_icon_only_mode(True, save=False, show_status=False)
     window.show()
     return app.exec()
 

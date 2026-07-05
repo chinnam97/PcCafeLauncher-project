@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pc-cafe-launcher.local/schema/skin-pack-v1.json",
+  "title": "PC Cafe Launcher Skin Pack Manifest v1",
+  "type": "object",
+  "required": ["settings"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "pc-cafe-launcher-skin-bundle/v1"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "maxLength": 32
+    },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "launcher": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "minVersion": {
+              "type": "string",
+              "pattern": "^\\d+\\.\\d+\\.\\d+$",
+              "maxLength": 32
+            },
+            "maxVersion": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^\\d+\\.\\d+\\.\\d+$",
+                  "maxLength": 32
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "createdBy": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      }
+    },
+    "patch": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^skins/.+\\.json$"
+        },
+        "schema": {
+          "type": "string",
+          "const": "pc-cafe-launcher-skin-patch/v1"
+        }
+      }
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "files": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "optional": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "required": ["preset"],
+      "additionalProperties": true,
+      "properties": {
+        "preset": {
+          "type": "string"
+        },
+        "accent": {
+          "type": "string"
+        },
+        "font_color": {
+          "type": "string"
+        },
+        "background_image": {
+          "type": "string"
+        },
+        "patch_file": {
+          "type": "string"
+        },
+        "overlay": {
+          "type": "number"
+        },
+        "panel_opacity": {
+          "type": "number"
+        }
+      }
+    }
+  }
+}

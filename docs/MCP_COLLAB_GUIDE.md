@@ -29,7 +29,11 @@ Claude가 Codex를 **MCP 도구로 직접 호출**해 설계 단계부터 반론
 
 ### (1) 사전 조건
 - Codex CLI 설치 + 최초 1회 `codex` 실행해 **ChatGPT 플랜으로 로그인** (API 키 아님).
-- 서버 실행 확인: 터미널에서 `codex mcp-server` 가 stdio 로 뜨는지 확인 (`Ctrl+C` 로 종료).
+- 서버 실행 확인: 터미널에서 아래 명령이 Codex 버전을 출력하는지 확인한다.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\codex-launch.ps1 --version
+```
 
 ### (2) Inspector로 도구 노출 점검(선택)
 ```powershell
@@ -41,19 +45,16 @@ powershell -ExecutionPolicy Bypass -File scripts\codex-mcp-server.ps1 -Inspect
 `.mcp\claude_desktop_codex.snippet.json` 의 `mcpServers` 항목을 Claude 데스크톱 MCP 설정에 병합한다.
 
 - Windows 설정 파일 경로(일반): `%APPDATA%\Claude\claude_desktop_config.json`
-- **WindowsApps 별칭 문제**: 이 PC에서 맨 `codex` 는 스토어 앱 실행 별칭(`%LOCALAPPDATA%\Microsoft\WindowsApps\codex`)으로 잡혀, 셸 없이 실행되면 `Access is denied` 로 실패한다. 그래서 실제 실행 가능한 codex 바이너리를 찾아주는 PowerShell 런처 `scripts\codex-launch.ps1` 를 거쳐 실행한다.
-- `-File` 은 **절대경로**여야 한다(데스크톱 앱은 작업 폴더를 모름). 저장소를 옮기면 경로를 수정한다.
+- **WindowsApps 별칭 문제**: 이 PC에서 맨 `codex` 는 스토어 앱 실행 별칭(`%LOCALAPPDATA%\Microsoft\WindowsApps\codex`)으로 잡혀, 셸 없이 실행되면 `Access is denied` 로 실패할 수 있다.
+- 가장 안정적인 방식은 실제 Codex 네이티브 실행 파일을 `command`에 직접 넣고 `args`에 `mcp-server`만 남기는 것이다.
+- 스니펫은 설명용 `"//"` 키 없이 순수 JSON으로 유지한다. Claude 설정에 통째로 붙여넣는 경우 설명 키가 있으면 앱 버전에 따라 거부될 수 있다.
 
 ```json
 {
   "mcpServers": {
     "codex": {
-      "command": "powershell",
+      "command": "C:\\Users\\hm\\AppData\\Local\\OpenAI\\Codex\\bin\\ea1c60319a1dcb19\\codex.exe",
       "args": [
-        "-NoProfile",
-        "-ExecutionPolicy", "Bypass",
-        "-File",
-        "C:\\...\\PySidePcCafeLauncher\\scripts\\codex-launch.ps1",
         "mcp-server"
       ]
     }
@@ -66,6 +67,13 @@ powershell -ExecutionPolicy Bypass -File scripts\codex-mcp-server.ps1 -Inspect
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\codex-launch.ps1 --version
 ```
+
+### 문제 해결 메모
+
+- Claude 로그에 `unexpected argument '-N' found`가 보이면 `command`가 `codex`로 되어 있는 상태에서 `-NoProfile` 같은 PowerShell 옵션이 Codex에 전달된 것이다. `command`는 반드시 `powershell`이어야 한다.
+- 더 안전하게는 `command`를 PowerShell이 아니라 실제 `codex.exe` 절대경로로 둔다.
+- Claude 로그에 `Server transport closed unexpectedly`가 보이면 stdout에 안내문이 섞였거나 WindowsApps 실행 별칭을 잡았을 가능성이 있다. `.mcp\claude_desktop_codex.snippet.json`처럼 실제 `codex.exe` 절대경로로 실행한다.
+- `scripts\codex-mcp-server.ps1`는 Inspector 점검용 래퍼이며, 일반 서버 모드에서는 stdout에 안내문을 출력하지 않도록 유지한다.
 
 > 참고: 로컬 stdio MCP 서버 등록 방식은 Claude 데스크톱/Cowork 버전에 따라 커넥터 설정 UI 로 제공될 수 있다. 설정 반영은 **앱 재시작 후(=새 세션)** 부터 유효하다. 등록 후 새 대화에서 `codex` 도구가 보이면 연결 완료.
 
@@ -115,3 +123,4 @@ powershell -ExecutionPolicy Bypass -File scripts\codex-launch.ps1 --version
 - MCP 설정 레퍼런스: <https://developers.openai.com/codex/mcp>
 - 인증(플랜 vs API 키): <https://developers.openai.com/codex/auth>
 - 요금: <https://developers.openai.com/codex/pricing>
+- 최근 연결 수정/검증 로그: `docs\CLAUDE_MCP_HANDOFF_LOG.md`
