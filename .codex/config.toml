@@ -1,0 +1,18 @@
+# 프로젝트 전용 Codex 설정 (~/.codex/config.toml 을 덮어씀)
+# 참고: https://developers.openai.com/codex/config-reference
+
+# 승인 모드: 협업 시 파일 편집은 자유롭게, 위험 명령만 물어보게.
+# 값 후보: "untrusted" | "on-failure" | "on-request" | "never"
+approval_policy = "on-request"
+
+# 샌드박스: 작업 폴더 내 쓰기 허용, 그 외는 읽기 전용.
+# 값 후보: "read-only" | "workspace-write" | "danger-full-access"
+sandbox_mode = "workspace-write"
+
+[sandbox_workspace_write]
+# 이 런처는 로컬 파일만 다루므로 네트워크는 기본 차단(필요 시 CLI 에서 -c 로 개방).
+network_access = false
+
+# 모델/추론 강도는 사용자의 기본값을 따르되, 필요하면 아래 주석을 풀어 고정한다.
+# model = "gpt-5.4-codex"
+# model_reasoning_effort = "medium"

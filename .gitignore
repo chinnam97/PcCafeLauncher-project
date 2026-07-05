@@ -1,0 +1,36 @@
+# === Python ===
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+build/
+dist/
+*.spec
+
+# === PyInstaller / packaging output ===
+PcCafeLauncher_Setup.exe
+UninstallPcCafeLauncher.exe
+
+# === 사용자 로컬 설정 (배포/공유 대상 아님) ===
+# 각 사용자 기기의 개인 상태이므로 저장소에 커밋하지 않는다.
+launcher_apps.json
+launcher_skin.json
+launcher_skin.before_default_demo.json
+
+# === 에디터 / OS ===
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# === Codex / Claude 협업 로컬 산출물 ===
+# worktree 는 저장소 밖(../)에 만드는 것을 기본으로 하지만,
+# 안에 만들 경우를 대비해 무시한다.
+/worktrees/
+.codex/history/
+.codex/log/
+.claude/local/
+collab-notes.local.md

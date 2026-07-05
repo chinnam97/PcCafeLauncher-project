@@ -1,0 +1,40 @@
+{
+  "schema": "pc-cafe-launcher-skin-patch/v1",
+  "name": "Rift Gold",
+  "concept": "Original fantasy MOBA arena skin inspired by blue rune magic, ancient stone, and restrained gold ornamentation.",
+  "settings": {
+    "preset": "Rift Gold",
+    "accent": "#c9a557",
+    "background_image": "skins/rift_gold_background.png",
+    "overlay": 46,
+    "panel_opacity": 72
+  },
+  "palette": {
+    "base": "#07111f",
+    "panel": "#101b2d",
+    "panel_alt": "#06101d",
+    "border": "#496b8e",
+    "text": "#f5e7c8",
+    "muted": "#a9bad0",
+    "button": "#16263c",
+    "button_hover": "#233a59",
+    "selection": "#2d5a60",
+    "accent": "#c9a557"
+  },
+  "ui": {
+    "detail_panel_width": 390,
+    "panel_radius": 10,
+    "control_radius": 7,
+    "button_radius": 8,
+    "button_min_height": 36,
+    "toolbar_button_min_height": 36,
+    "list_radius": 10,
+    "list_item_radius": 10,
+    "icon_grid_width": 124,
+    "icon_grid_height": 112,
+    "fallback_icon_style": "rune",
+    "fallback_icon_bg": "#17364a",
+    "fallback_icon_border": "#c9a557",
+    "fallback_icon_text": "#f5e7c8"
+  }
+}

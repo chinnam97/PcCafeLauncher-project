@@ -1,0 +1,5333 @@
+from __future__ import annotations
+
+import ctypes
+import json
+import math
+import os
+import re
+import shlex
+import subprocess
+import sys
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from PySide6.QtCore import QEvent, QFileInfo, QObject, QPoint, QPointF, QRect, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QBitmap, QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QColorDialog,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFileIconProvider,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QSlider,
+    QSizePolicy,
+    QStyle,
+    QStyledItemDelegate,
+    QSystemTrayIcon,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+    QWidgetAction,
+)
+
+try:
+    import winreg
+except ImportError:
+    winreg = None
+
+
+APP_TITLE = "PC Cafe Launcher"
+APP_DISPLAY_TITLE = "PcCafeLauncher"
+FROZEN = bool(getattr(sys, "frozen", False))
+APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
+DATA_PATH = APP_DIR / "launcher_apps.json"
+SKIN_PATH = APP_DIR / "launcher_skin.json"
+STARTUP_SCRIPT_NAME = "PC Cafe Launcher Startup.vbs"
+APP_ICON_CANDIDATES = [
+    APP_DIR / "launcher_icon.ico",
+    APP_DIR / "launcher_icon.png",
+    APP_DIR / "launcher_icon.jpg",
+    APP_DIR / "launcher_icon.jpeg",
+    APP_DIR / "launcher_icon.bmp",
+    APP_DIR / "launcher_icon.webp",
+    RESOURCE_DIR / "launcher_icon.ico",
+    RESOURCE_DIR / "launcher_icon.png",
+]
+STEAM_BADGE_CANDIDATES = [
+    APP_DIR / "steam_badge.png",
+    RESOURCE_DIR / "steam_badge.png",
+]
+WINDOWS = sys.platform.startswith("win")
+SUPPORTED_LANGUAGES = {"ko": "한국어", "en": "English"}
+DEFAULT_LANGUAGE = "ko"
+ICON_SIZE_STEPS = [16, 32, 48, 96, 256]
+DEFAULT_ICON_SIZE = 48
+DEFAULT_ADVANCED_WINDOW_WIDTH = 1344
+DEFAULT_EASY_WINDOW_WIDTH = 960
+DEFAULT_WINDOW_HEIGHT = 756
+DEFAULT_WINDOW_CORNER_RADIUS = 18
+STATUS_DISPLAY_KEYS = ("search", "category", "selected", "icon_size")
+FAVORITE_ROLE = Qt.ItemDataRole.UserRole + 1
+STEAM_ROLE = Qt.ItemDataRole.UserRole + 2
+ADD_ACTION_ROLE = Qt.ItemDataRole.UserRole + 3
+
+TRANSLATIONS: dict[str, dict[str, str]] = {
+    "en": {
+        "search": "Search",
+        "search_placeholder": "Search name, path, or category",
+        "edit": "Edit",
+        "skin": "Skin",
+        "close": "Close",
+        "close_options_title": "Close options",
+        "close_options_message": "Do you want to exit the program?",
+        "close_minimize": "Minimize",
+        "close_exit": "Exit",
+        "tray_restore": "Open launcher",
+        "tray_exit": "Exit",
+        "tray_tooltip": "PC Cafe Launcher is running in the background.",
+        "mode_easy": "Easy",
+        "mode_advanced": "Advanced",
+        "hide_details": "Advanced",
+        "show_details": "Easy",
+        "add_program": "Add program or shortcut",
+        "add_uri": "Add URI",
+        "import_steam": "Import installed Steam games",
+        "steam_status": "Check Steam login status",
+        "remove_selected": "Remove selected",
+        "startup": "Run at Windows startup",
+        "language": "Language",
+        "selected_item": "Selected Item",
+        "name": "Name",
+        "target_path": "Executable path or link",
+        "shortcut_path": "Shortcut path (.lnk)",
+        "arguments": "Arguments",
+        "working_folder": "Working folder",
+        "icon_source": "Icon source",
+        "category": "Category",
+        "favorite": "Favorite",
+        "save": "Save",
+        "run": "Run",
+        "remove": "Remove",
+        "location": "Location",
+        "hint": "Double-click an icon or press Run to launch the selected item.",
+        "icon_size_decrease": "Smaller icons",
+        "icon_size_increase": "Larger icons",
+        "icon_size_decrease_short": "Smaller icons",
+        "icon_size_increase_short": "Larger icons",
+        "filter_all": "All",
+        "filter_favorites": "Favorites",
+        "status_ready": "Ready",
+        "status_display_prefix": "Status: {message}",
+        "status_title_search": "Search",
+        "status_title_category": "Category",
+        "status_title_selected": "Selected",
+        "status_title_icon_size": "Icon",
+        "status_value_none": "None",
+        "status_value_selected_none": "No selection",
+        "status_icon_current": "{size}px",
+        "status_icon_min": "{size}px Min",
+        "status_icon_max": "{size}px Max",
+        "status_skin_saved": "Skin saved",
+        "status_detail_panel_hidden": "Easy mode",
+        "status_detail_panel_shown": "Advanced mode",
+        "status_startup": "Windows startup {state}",
+        "state_enabled": "enabled",
+        "state_disabled": "disabled",
+        "status_showing": "Showing {shown} / {total}",
+        "status_selected": "Selected: {name}",
+        "status_added_count": "Added {count} item(s)",
+        "status_added": "Added: {name}",
+        "status_imported": "Imported {count} Steam game(s)",
+        "status_steam_import_scanning": "Scanning Steam library...",
+        "steam_import_loading": "Loading Steam library...",
+        "status_saved": "Saved: {name}",
+        "status_favorite_added": "Added to favorites: {name}",
+        "status_favorite_removed": "Removed from favorites: {name}",
+        "status_launched": "Launched: {name}",
+        "status_language": "Language changed: {language_name}",
+        "status_icon_size": "Icon size: {size}px",
+        "add_uri_title": "Add URI",
+        "uri_placeholder": "steam://rungameid/000000 or another URI",
+        "missing_value_title": "Missing value",
+        "missing_uri_message": "Name and URI are required.",
+        "invalid_uri_title": "Invalid URI",
+        "invalid_uri_message": "Enter a URI such as steam://rungameid/000000.",
+        "skin_title": "Skin",
+        "fixed_skin_warning_title": "Fixed window size",
+        "fixed_skin_warning_message": (
+            "Image or patch-based skins use a fixed window size to keep the layout aligned.\n\n"
+            "Advanced mode: {advanced_width} x {height}\n"
+            "Easy mode: {easy_width} x {height}\n\n"
+            "Apply this skin?"
+        ),
+        "choose": "Choose",
+        "browse": "Browse",
+        "clear": "Clear",
+        "preset": "Preset",
+        "accent": "Accent",
+        "font_color": "Font color",
+        "background_image": "Background image",
+        "skin_basic_section": "Basic skin",
+        "skin_background_section": "Background image",
+        "skin_profile_section": "Skin profile",
+        "skin_profile": "Profile",
+        "skin_profile_none": "None / custom",
+        "skin_profile_description_empty": "Choose an installed skin profile or keep a custom color/background setup.",
+        "skin_preview_section": "Preview",
+        "skin_preview_list": "Icon list",
+        "skin_preview_detail": "Selected item",
+        "skin_preview_button": "Run",
+        "skin_background_notice": "Image backgrounds may use a fixed window size to keep the UI aligned.",
+        "patch_file": "Patch file",
+        "image_overlay": "Image dark overlay",
+        "panel_opacity": "Panel opacity",
+        "border_opacity": "Border opacity",
+        "ok": "OK",
+        "cancel": "Cancel",
+        "choose_accent_title": "Choose accent color",
+        "choose_font_color_title": "Choose font color",
+        "choose_background_title": "Choose background image",
+        "choose_patch_title": "Choose skin patch",
+        "image_filter": "Images (*.png *.jpg *.jpeg *.bmp *.webp);;All files (*.*)",
+        "patch_filter": "Skin patches (*.json);;All files (*.*)",
+        "startup_error_title": "Startup error",
+        "startup_error_message": "Could not update Windows startup setting.\n\n{error}",
+        "choose_programs_title": "Choose programs or shortcuts",
+        "program_filter": "Programs and shortcuts (*.exe *.lnk *.bat *.cmd *.url *.ps1 *.msi);;All files (*.*)",
+        "steam_import_title": "Steam import",
+        "steam_none_message": "No installed Steam games were found.\n\nIf Steam is installed in a custom location, start Steam once and try again.",
+        "steam_all_existing_message": "Found {count} Steam game(s), but all are already in the launcher.",
+        "steam_added_message": "Added {count} Steam game(s).",
+        "steam_icons_updated_message": "Updated icons for {count} existing Steam game(s).",
+        "steam_added_icons_updated_message": "Added {added} Steam game(s) and updated icons for {updated} existing game(s).",
+        "steam_import_busy_message": "Steam library scan is already running.",
+        "steam_import_error_message": "Could not import Steam games.\n\n{error}",
+        "yes": "Yes",
+        "no": "No",
+        "no_or_unknown": "No or unknown",
+        "not_found_value": "Not found",
+        "steam_no_user": "No remembered Steam user was found.",
+        "steam_auto_login": "Auto-login remembered: {value}",
+        "steam_login_status_title": "Steam login status",
+        "steam_login_status_message": (
+            "Local Steam status check\n\n"
+            "Steam installed: {installed}\n"
+            "Steam running: {running}\n"
+            "Likely login available: {likely_login}\n"
+            "Recent remembered user: {user_line}\n\n"
+            "Steam locations:\n{roots}\n\n"
+            "Note: this does not read passwords and cannot fully verify Steam's online session. "
+            "If Steam is logged out, launching a Steam game should show Steam's own login window."
+        ),
+        "missing_save_message": "Name and path are required.",
+        "not_found_title": "Not found",
+        "not_found_message": "Path was not found:\n\n{path}",
+        "steam_login_required_title": "Steam login required",
+        "steam_login_required_message": (
+            "Please log in to your Steam account.\n\n"
+            "The local status check could not confirm Steam login or auto-login information. "
+            "Press OK to continue launching Steam."
+        ),
+        "launch_error_title": "Launch error",
+        "launch_error_message": "Could not launch this item.\n\n{error}",
+        "remove_title": "Remove",
+        "remove_message": "Remove '{name}' from the launcher?",
+        "remove_favorite_disabled": "Favorite items are protected. Unfavorite this item before removing it.",
+        "status_remove_favorite_locked": "Favorite item is protected: {name}",
+        "choose_file_title": "Choose a file",
+        "choose_shortcut_title": "Choose a shortcut",
+        "shortcut_filter": "Windows shortcuts (*.lnk);;All files (*.*)",
+        "choose_working_folder_title": "Choose working folder",
+        "choose_icon_title": "Choose icon source",
+        "icon_filter": "Icon sources (*.ico *.exe *.dll *.lnk);;All files (*.*)",
+        "toggle_favorite": "Toggle favorite",
+        "favorite_badge_hint": "Click the star badge area to toggle favorite.",
+        "open_location": "Open location",
+        "load_error_title": "Load error",
+        "load_error_message": "Could not read app list.\n\n{error}",
+    },
+    "ko": {
+        "search": "검색",
+        "search_placeholder": "이름, 경로, 카테고리 검색",
+        "edit": "편집",
+        "skin": "스킨",
+        "close": "닫기",
+        "close_options_title": "닫기 옵션",
+        "close_options_message": "프로그램을 종료하시겠습니까?",
+        "close_minimize": "프로그램 최소화",
+        "close_exit": "종료",
+        "tray_restore": "런처 열기",
+        "tray_exit": "종료",
+        "tray_tooltip": "PC Cafe Launcher가 백그라운드에서 실행 중입니다.",
+        "mode_easy": "쉬움",
+        "mode_advanced": "고급",
+        "hide_details": "고급",
+        "show_details": "쉬움",
+        "add_program": "프로그램 또는 바로가기 추가",
+        "add_uri": "URI 추가",
+        "import_steam": "설치된 Steam 게임 가져오기",
+        "steam_status": "Steam 로그인 상태 확인",
+        "remove_selected": "선택 항목 제거",
+        "startup": "Windows 시작 시 자동 실행",
+        "language": "언어",
+        "selected_item": "선택 항목",
+        "name": "이름",
+        "target_path": "실행 파일 경로 또는 링크",
+        "shortcut_path": "바로가기 경로 (.lnk)",
+        "arguments": "실행 인자",
+        "working_folder": "작업 폴더",
+        "icon_source": "아이콘 소스",
+        "category": "카테고리",
+        "favorite": "즐겨찾기",
+        "save": "저장",
+        "run": "실행",
+        "remove": "제거",
+        "location": "위치 열기",
+        "hint": "아이콘을 더블 클릭하거나 실행 버튼을 눌러 선택 항목을 실행합니다.",
+        "icon_size_decrease": "아이콘 축소",
+        "icon_size_increase": "아이콘 확대",
+        "icon_size_decrease_short": "아이콘 축소",
+        "icon_size_increase_short": "아이콘 확대",
+        "filter_all": "전체",
+        "filter_favorites": "즐겨찾기",
+        "status_ready": "준비됨",
+        "status_display_prefix": "상태: {message}",
+        "status_title_search": "검색",
+        "status_title_category": "카테고리",
+        "status_title_selected": "선택",
+        "status_title_icon_size": "아이콘",
+        "status_value_none": "없음",
+        "status_value_selected_none": "선택 없음",
+        "status_icon_current": "{size}px",
+        "status_icon_min": "{size}px 최소",
+        "status_icon_max": "{size}px 최대",
+        "status_skin_saved": "스킨 저장됨",
+        "status_detail_panel_hidden": "쉬움 모드",
+        "status_detail_panel_shown": "고급 모드",
+        "status_startup": "Windows 자동 실행 {state}",
+        "state_enabled": "켜짐",
+        "state_disabled": "꺼짐",
+        "status_showing": "{shown} / {total} 표시 중",
+        "status_selected": "선택됨: {name}",
+        "status_added_count": "{count}개 항목 추가됨",
+        "status_added": "추가됨: {name}",
+        "status_imported": "Steam 게임 {count}개 가져옴",
+        "status_steam_import_scanning": "Steam 라이브러리를 확인하는 중...",
+        "steam_import_loading": "Steam 라이브러리 불러오는 중",
+        "status_saved": "저장됨: {name}",
+        "status_favorite_added": "즐겨찾기에 추가됨: {name}",
+        "status_favorite_removed": "즐겨찾기에서 해제됨: {name}",
+        "status_launched": "실행됨: {name}",
+        "status_language": "언어 변경됨: {language_name}",
+        "status_icon_size": "아이콘 크기: {size}px",
+        "add_uri_title": "URI 추가",
+        "uri_placeholder": "steam://rungameid/000000 또는 다른 URI",
+        "missing_value_title": "값이 부족합니다",
+        "missing_uri_message": "이름과 URI를 입력해야 합니다.",
+        "invalid_uri_title": "올바르지 않은 URI",
+        "invalid_uri_message": "steam://rungameid/000000 같은 URI를 입력하세요.",
+        "skin_title": "스킨",
+        "fixed_skin_warning_title": "창 크기 고정 안내",
+        "fixed_skin_warning_message": (
+            "이미지 또는 패치 기반 스킨은 화면 구성이 어긋나지 않도록 창 크기가 고정됩니다.\n\n"
+            "고급 모드: {advanced_width} x {height}\n"
+            "쉬움 모드: {easy_width} x {height}\n\n"
+            "이 스킨을 적용할까요?"
+        ),
+        "choose": "선택",
+        "browse": "찾아보기",
+        "clear": "지우기",
+        "preset": "프리셋",
+        "accent": "강조 색상",
+        "font_color": "폰트 컬러",
+        "background_image": "배경 이미지",
+        "skin_basic_section": "기본 스킨",
+        "skin_background_section": "배경 이미지",
+        "skin_profile_section": "스킨 프로필",
+        "skin_profile": "프로필",
+        "skin_profile_none": "없음 / 직접 설정",
+        "skin_profile_description_empty": "설치된 스킨 프로필을 선택하거나 색상/배경 이미지를 직접 설정합니다.",
+        "skin_preview_section": "미리보기",
+        "skin_preview_list": "아이콘 목록",
+        "skin_preview_detail": "선택 항목",
+        "skin_preview_button": "실행",
+        "skin_background_notice": "이미지 배경을 사용하면 UI 정렬을 위해 창 크기가 고정될 수 있습니다.",
+        "patch_file": "패치 파일",
+        "image_overlay": "이미지 어둡게",
+        "panel_opacity": "패널 불투명도",
+        "border_opacity": "테두리 불투명도",
+        "ok": "확인",
+        "cancel": "취소",
+        "choose_accent_title": "강조 색상 선택",
+        "choose_font_color_title": "폰트 컬러 선택",
+        "choose_background_title": "배경 이미지 선택",
+        "choose_patch_title": "스킨 패치 선택",
+        "image_filter": "이미지 (*.png *.jpg *.jpeg *.bmp *.webp);;모든 파일 (*.*)",
+        "patch_filter": "스킨 패치 (*.json);;모든 파일 (*.*)",
+        "startup_error_title": "자동 실행 오류",
+        "startup_error_message": "Windows 자동 실행 설정을 변경하지 못했습니다.\n\n{error}",
+        "choose_programs_title": "프로그램 또는 바로가기 선택",
+        "program_filter": "프로그램 및 바로가기 (*.exe *.lnk *.bat *.cmd *.url *.ps1 *.msi);;모든 파일 (*.*)",
+        "steam_import_title": "Steam 가져오기",
+        "steam_none_message": "설치된 Steam 게임을 찾지 못했습니다.\n\nSteam을 사용자 지정 위치에 설치했다면 Steam을 한 번 실행한 뒤 다시 시도하세요.",
+        "steam_all_existing_message": "Steam 게임 {count}개를 찾았지만 모두 이미 런처에 등록되어 있습니다.",
+        "steam_added_message": "Steam 게임 {count}개를 추가했습니다.",
+        "steam_icons_updated_message": "기존 Steam 게임 {count}개의 아이콘을 업데이트했습니다.",
+        "steam_added_icons_updated_message": "Steam 게임 {added}개를 추가하고 기존 게임 {updated}개의 아이콘을 업데이트했습니다.",
+        "steam_import_busy_message": "이미 Steam 라이브러리를 확인하는 중입니다.",
+        "steam_import_error_message": "Steam 게임을 가져오지 못했습니다.\n\n{error}",
+        "yes": "예",
+        "no": "아니요",
+        "no_or_unknown": "아니요 또는 알 수 없음",
+        "not_found_value": "찾을 수 없음",
+        "steam_no_user": "기억된 Steam 사용자를 찾지 못했습니다.",
+        "steam_auto_login": "자동 로그인 기억됨: {value}",
+        "steam_login_status_title": "Steam 로그인 상태",
+        "steam_login_status_message": (
+            "로컬 Steam 상태 확인\n\n"
+            "Steam 설치됨: {installed}\n"
+            "Steam 실행 중: {running}\n"
+            "로그인 가능성 확인: {likely_login}\n"
+            "최근 기억된 사용자: {user_line}\n\n"
+            "Steam 위치:\n{roots}\n\n"
+            "참고: 이 기능은 비밀번호를 읽지 않으며 온라인 세션을 완전히 검증하지 않습니다. "
+            "Steam에서 로그아웃된 상태라면 Steam 게임 실행 시 Steam 자체 로그인 창이 표시될 수 있습니다."
+        ),
+        "missing_save_message": "이름과 경로를 입력해야 합니다.",
+        "not_found_title": "찾을 수 없음",
+        "not_found_message": "경로를 찾을 수 없습니다:\n\n{path}",
+        "steam_login_required_title": "Steam 로그인 필요",
+        "steam_login_required_message": (
+            "Steam 계정을 로그인 해주십시오.\n\n"
+            "로컬 상태 확인상 Steam 로그인 또는 자동 로그인 정보가 확인되지 않았습니다. "
+            "확인을 누르면 Steam 실행을 계속합니다."
+        ),
+        "launch_error_title": "실행 오류",
+        "launch_error_message": "이 항목을 실행하지 못했습니다.\n\n{error}",
+        "remove_title": "제거",
+        "remove_message": "'{name}' 항목을 런처에서 제거할까요?",
+        "remove_favorite_disabled": "즐겨찾기 항목은 보호됩니다. 즐겨찾기를 해제한 뒤 제거하세요.",
+        "status_remove_favorite_locked": "즐겨찾기 항목은 보호됨: {name}",
+        "choose_file_title": "파일 선택",
+        "choose_shortcut_title": "바로가기 선택",
+        "shortcut_filter": "Windows 바로가기 (*.lnk);;모든 파일 (*.*)",
+        "choose_working_folder_title": "작업 폴더 선택",
+        "choose_icon_title": "아이콘 소스 선택",
+        "icon_filter": "아이콘 소스 (*.ico *.exe *.dll *.lnk);;모든 파일 (*.*)",
+        "toggle_favorite": "즐겨찾기 전환",
+        "favorite_badge_hint": "별 배지 영역을 클릭해 즐겨찾기를 전환합니다.",
+        "open_location": "위치 열기",
+        "load_error_title": "불러오기 오류",
+        "load_error_message": "앱 목록을 읽지 못했습니다.\n\n{error}",
+    },
+}
+
+
+def tr_text(key: str, language: str = DEFAULT_LANGUAGE, **values: Any) -> str:
+    language = language if language in TRANSLATIONS else DEFAULT_LANGUAGE
+    template = TRANSLATIONS.get(language, {}).get(key, TRANSLATIONS["en"].get(key, key))
+    return template.format(**values) if values else template
+
+
+def set_dialog_button_texts(buttons: QDialogButtonBox, language: str) -> None:
+    ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+    cancel_button = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+    if ok_button is not None:
+        ok_button.setText(tr_text("ok", language))
+    if cancel_button is not None:
+        cancel_button.setText(tr_text("cancel", language))
+
+
+SKIN_PRESETS: dict[str, dict[str, str]] = {
+    "Arcade Dark": {
+        "base": "#15171b",
+        "panel": "#20242a",
+        "panel_alt": "#111318",
+        "border": "#343b45",
+        "text": "#f2f4f8",
+        "muted": "#9aa7b5",
+        "button": "#2b3139",
+        "button_hover": "#35404b",
+        "selection": "#245f53",
+        "accent": "#50c498",
+    },
+    "Midnight Blue": {
+        "base": "#111923",
+        "panel": "#1d2936",
+        "panel_alt": "#0d141d",
+        "border": "#334456",
+        "text": "#f1f6fb",
+        "muted": "#9dafbf",
+        "button": "#263747",
+        "button_hover": "#31485c",
+        "selection": "#244d72",
+        "accent": "#58a6ff",
+    },
+    "Mecha Lobby Blue": {
+        "base": "#031246",
+        "panel": "#081b59",
+        "panel_alt": "#020a2b",
+        "border": "#5ebaff",
+        "text": "#f6fbff",
+        "muted": "#b8d8ff",
+        "button": "#102d78",
+        "button_hover": "#1855b8",
+        "selection": "#0a7bd8",
+        "accent": "#23c7ff",
+    },
+    "Rift Gold": {
+        "base": "#07111f",
+        "panel": "#111b2b",
+        "panel_alt": "#06101d",
+        "border": "#34506c",
+        "text": "#f5e7c8",
+        "muted": "#9fb2c8",
+        "button": "#162338",
+        "button_hover": "#213653",
+        "selection": "#24515c",
+        "accent": "#c9a557",
+    },
+    "Studio Light": {
+        "base": "#eef1f5",
+        "panel": "#ffffff",
+        "panel_alt": "#f8fafc",
+        "border": "#c8d0da",
+        "text": "#17202a",
+        "muted": "#657386",
+        "button": "#e4e9f0",
+        "button_hover": "#d8e0ea",
+        "selection": "#cde8dc",
+        "accent": "#1b8a63",
+    },
+    "Warm Graphite": {
+        "base": "#181615",
+        "panel": "#252220",
+        "panel_alt": "#12100f",
+        "border": "#453d38",
+        "text": "#f7f1ec",
+        "muted": "#b0a39a",
+        "button": "#342f2b",
+        "button_hover": "#423b36",
+        "selection": "#604331",
+        "accent": "#e39b5c",
+    },
+}
+
+
+DEFAULT_SKIN_PATCH: dict[str, Any] = {
+    "palette": {},
+    "assets": {
+        "main_frame": "",
+        "detail_frame": "",
+        "button": "",
+        "button_hover": "",
+        "button_pressed": "",
+        "input": "",
+        "input_focus": "",
+        "list_selection": "",
+        "button_label_save_ko": "",
+        "button_label_run_ko": "",
+        "button_label_remove_ko": "",
+        "button_label_location_ko": "",
+        "button_label_skin_ko": "",
+        "button_label_edit_ko": "",
+        "button_label_mode_easy_ko": "",
+        "button_label_mode_advanced_ko": "",
+        "button_label_save_en": "",
+        "button_label_run_en": "",
+        "button_label_remove_en": "",
+        "button_label_location_en": "",
+        "button_label_skin_en": "",
+        "button_label_edit_en": "",
+        "button_label_mode_easy_en": "",
+        "button_label_mode_advanced_en": "",
+        "button_icon_save": "",
+        "button_icon_run": "",
+        "button_icon_remove": "",
+        "button_icon_location": "",
+        "button_icon_skin": "",
+        "button_icon_edit": "",
+        "button_icon_mode_easy": "",
+        "button_icon_mode_advanced": "",
+    },
+    "ui": {
+        "detail_panel_width": 370,
+        "root_margin": 16,
+        "panel_spacing": 14,
+        "main_panel_spacing": 12,
+        "panel_radius": 8,
+        "control_radius": 6,
+        "button_radius": 6,
+        "button_min_height": 40,
+        "toolbar_button_min_height": 38,
+        "detail_field_min_height": 42,
+        "base_font_size": 13,
+        "detail_title_font_size": 20,
+        "label_font_size": 13,
+        "control_font_size": 13,
+        "button_font_size": 13,
+        "hint_font_size": 13,
+        "list_radius": 8,
+        "list_item_radius": 8,
+        "icon_grid_width": 88,
+        "icon_grid_height": 78,
+        "advanced_window_width": DEFAULT_ADVANCED_WINDOW_WIDTH,
+        "easy_window_width": DEFAULT_EASY_WINDOW_WIDTH,
+        "window_height": DEFAULT_WINDOW_HEIGHT,
+        "window_corner_radius": DEFAULT_WINDOW_CORNER_RADIUS,
+        "background_anchor": "center",
+        "background_vertical_anchor": "center",
+        "frame_slice": 28,
+        "detail_frame_slice": 28,
+        "button_image_slice": 12,
+        "input_image_slice": 10,
+        "selection_image_slice": 10,
+        "background_crop_mode": "advanced",
+        "fallback_icon_style": "classic",
+        "fallback_icon_bg": "",
+        "fallback_icon_border": "",
+        "fallback_icon_text": "",
+        "detail_panel_alpha": -1,
+        "list_panel_alpha": -1,
+        "input_alpha": -1,
+        "button_alpha": -1,
+        "button_hover_alpha": -1,
+        "disabled_alpha": -1,
+        "status_alpha": -1,
+        "selection_alpha": -1,
+        "border_alpha": -1,
+        "panel_border_width": 1,
+        "control_border_width": 1,
+        "button_border_width": 1,
+        "selection_border_width": 1,
+    },
+}
+
+
+def deep_merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = deep_merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+@dataclass
+class SkinSettings:
+    preset: str = "Arcade Dark"
+    accent: str = "#50c498"
+    font_color: str = ""
+    background_image: str = ""
+    patch_file: str = ""
+    overlay: int = 72
+    panel_opacity: int = 82
+    border_opacity: int = 100
+    language: str = DEFAULT_LANGUAGE
+    detail_panel_visible: bool = True
+    icon_size: int = DEFAULT_ICON_SIZE
+
+    @classmethod
+    def load(cls, path: Path) -> "SkinSettings":
+        if not path.exists():
+            return cls()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return cls()
+            settings = cls()
+            for key in asdict(settings):
+                if key in data and data[key] is not None:
+                    setattr(settings, key, data[key])
+            settings.overlay = max(0, min(95, int(settings.overlay)))
+            settings.panel_opacity = max(0, min(100, int(settings.panel_opacity)))
+            settings.border_opacity = max(0, min(100, int(settings.border_opacity)))
+            if settings.preset not in SKIN_PRESETS:
+                settings.preset = "Arcade Dark"
+            if not is_hex_color(settings.accent):
+                settings.accent = SKIN_PRESETS[settings.preset]["accent"]
+            if settings.font_color and not is_hex_color(settings.font_color):
+                settings.font_color = ""
+            if settings.language not in SUPPORTED_LANGUAGES:
+                settings.language = DEFAULT_LANGUAGE
+            settings.detail_panel_visible = bool(settings.detail_panel_visible)
+            settings.icon_size = nearest_icon_size(settings.icon_size)
+            return settings
+        except Exception:
+            return cls()
+
+    def save(self, path: Path) -> None:
+        path.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def palette(self) -> dict[str, str]:
+        values = dict(SKIN_PRESETS.get(self.preset, SKIN_PRESETS["Arcade Dark"]))
+        patch = load_skin_patch(self.patch_file)
+        patch_palette = patch.get("palette", {})
+        if isinstance(patch_palette, dict):
+            for key, value in patch_palette.items():
+                if isinstance(value, str) and key in values:
+                    values[key] = value
+        font_colors = patch.get("font_colors", {})
+        if isinstance(font_colors, dict):
+            aliases = {
+                "text": "text",
+                "primary": "text",
+                "foreground": "text",
+                "muted": "muted",
+                "secondary": "muted",
+                "label": "muted",
+            }
+            for source, target in aliases.items():
+                value = font_colors.get(source)
+                if isinstance(value, str) and is_hex_color(value):
+                    values[target] = value
+        if is_hex_color(self.font_color):
+            values["text"] = self.font_color
+            values["muted"] = self.font_color
+        values["accent"] = self.accent
+        values["selection_border"] = self.accent
+        values["focus"] = self.accent
+        return values
+
+
+def is_hex_color(value: str) -> bool:
+    return bool(re.match(r"^#[0-9a-fA-F]{6}$", str(value).strip()))
+
+
+def qcolor(value: str) -> QColor:
+    color = QColor(value)
+    if not color.isValid():
+        return QColor("#15171b")
+    return color
+
+
+def nearest_icon_size(value: Any) -> int:
+    try:
+        size = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_ICON_SIZE
+    size = max(ICON_SIZE_STEPS[0], min(ICON_SIZE_STEPS[-1], size))
+    return min(ICON_SIZE_STEPS, key=lambda step: abs(step - size))
+
+
+def background_image_path(value: str) -> Path | None:
+    image_path = value.strip()
+    if not image_path:
+        return None
+    path = Path(image_path)
+    if not path.is_absolute():
+        path = APP_DIR / path
+    return path if path.exists() else None
+
+
+def app_relative_path(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(APP_DIR.resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def skin_patch_path(value: str) -> Path | None:
+    patch_path = value.strip()
+    if not patch_path:
+        return None
+    path = Path(patch_path)
+    if not path.is_absolute():
+        path = APP_DIR / path
+    return path if path.exists() else None
+
+
+def load_skin_patch(value: str) -> dict[str, Any]:
+    path = skin_patch_path(value)
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def skin_patch_requires_fixed_window(value: str) -> bool:
+    patch = load_skin_patch(value)
+    if not patch:
+        return False
+
+    settings = patch.get("settings", {})
+    if isinstance(settings, dict) and str(settings.get("background_image", "")).strip():
+        return True
+
+    assets = patch.get("assets", {})
+    if isinstance(assets, dict) and any(str(asset).strip() for asset in assets.values()):
+        return True
+
+    ui = patch.get("ui", {})
+    return isinstance(ui, dict) and bool(ui)
+
+
+def skin_profile_name_from_path(path: Path) -> str:
+    name = path.stem
+    for suffix in ("_patch", "-patch"):
+        if name.lower().endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    return name.replace("_", " ").replace("-", " ").title()
+
+
+def discover_skin_profiles(current_patch_file: str = "") -> list[dict[str, str]]:
+    candidate_paths: list[Path] = []
+    patches_dir = APP_DIR / "skins" / "patches"
+    if patches_dir.exists():
+        candidate_paths.extend(sorted(patches_dir.glob("*.json")))
+    current_path = skin_patch_path(current_patch_file)
+    if current_path is not None and current_path not in candidate_paths:
+        candidate_paths.append(current_path)
+
+    profiles: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for path in candidate_paths:
+        resolved = str(path.resolve()).lower()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        patch_file = app_relative_path(path)
+        patch = load_skin_patch(patch_file)
+        name = str(patch.get("name") or "").strip() if isinstance(patch, dict) else ""
+        concept = str(patch.get("concept") or "").strip() if isinstance(patch, dict) else ""
+        profiles.append(
+            {
+                "name": name or skin_profile_name_from_path(path),
+                "patch_file": patch_file,
+                "concept": concept,
+            }
+        )
+    profiles.sort(key=lambda profile: profile["name"].lower())
+    return profiles
+
+
+def skin_ui_patch(skin: SkinSettings) -> dict[str, Any]:
+    patch = load_skin_patch(skin.patch_file)
+    ui_patch = patch.get("ui", {}) if isinstance(patch, dict) else {}
+    if not isinstance(ui_patch, dict):
+        ui_patch = {}
+    return deep_merge(DEFAULT_SKIN_PATCH["ui"], ui_patch)
+
+
+def skin_asset_patch(skin: SkinSettings) -> dict[str, str]:
+    patch = load_skin_patch(skin.patch_file)
+    asset_patch = patch.get("assets", {}) if isinstance(patch, dict) else {}
+    if not isinstance(asset_patch, dict):
+        asset_patch = {}
+    merged = deep_merge(DEFAULT_SKIN_PATCH["assets"], asset_patch)
+    return {key: str(value) for key, value in merged.items()}
+
+
+def int_patch_value(values: dict[str, Any], key: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(values.get(key, default))
+    except (TypeError, ValueError):
+        value = default
+    return max(low, min(high, value))
+
+
+def alpha_patch_value(values: dict[str, Any], key: str, default: int) -> int:
+    try:
+        value = int(values.get(key, -1))
+    except (TypeError, ValueError):
+        value = -1
+    if value < 0:
+        value = default
+    return max(0, min(255, value))
+
+
+def skin_asset_path(value: str) -> Path | None:
+    asset_path = value.strip()
+    if not asset_path:
+        return None
+    path = Path(asset_path)
+    if not path.is_absolute():
+        path = APP_DIR / path
+    return path if path.exists() else None
+
+
+def launcher_icon_path() -> Path | None:
+    for candidate in APP_ICON_CANDIDATES:
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def launcher_icon() -> QIcon:
+    path = launcher_icon_path()
+    if path is None:
+        return QIcon()
+    return QIcon(str(path))
+
+
+def apply_launcher_icon(app: QApplication | None, window: QWidget | None = None) -> None:
+    if app is None:
+        return
+    icon = launcher_icon()
+    if icon.isNull():
+        return
+    app.setWindowIcon(icon)
+    if window is not None:
+        window.setWindowIcon(icon)
+
+
+def configure_windows_app_id() -> None:
+    if not WINDOWS:
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Codex.PcCafeLauncher")
+    except Exception:
+        pass
+
+
+def startup_folder() -> Path | None:
+    if not WINDOWS:
+        return None
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return None
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+
+
+def startup_script_path() -> Path | None:
+    folder = startup_folder()
+    if folder is None:
+        return None
+    return folder / STARTUP_SCRIPT_NAME
+
+
+def vbs_string(value: str | Path) -> str:
+    return str(value).replace('"', '""')
+
+
+def startup_command() -> str:
+    if FROZEN:
+        return f'"{Path(sys.executable)}"'
+
+    executable = Path(sys.executable)
+    pythonw = executable.with_name("pythonw.exe")
+    runner = pythonw if pythonw.exists() else executable
+    return f'"{runner}" "{APP_DIR / "main.py"}"'
+
+
+def is_startup_enabled() -> bool:
+    path = startup_script_path()
+    return bool(path and path.exists())
+
+
+def set_startup_enabled(enabled: bool) -> None:
+    path = startup_script_path()
+    if path is None:
+        raise OSError("Windows startup folder is not available.")
+
+    if enabled:
+        command = startup_command()
+        content = (
+            'Set shell = CreateObject("WScript.Shell")\n'
+            f'shell.CurrentDirectory = "{vbs_string(APP_DIR)}"\n'
+            f'shell.Run "{vbs_string(command)}", 0, False\n'
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-16")
+    elif path.exists():
+        path.unlink()
+
+
+def unescape_vdf(value: str) -> str:
+    return value.replace(r"\\", "\\").replace(r"\"", '"')
+
+
+def tokenize_vdf(text: str) -> list[str]:
+    text = re.sub(r"//.*", "", text)
+    tokens: list[str] = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char.isspace():
+            index += 1
+            continue
+        if char in "{}":
+            tokens.append(char)
+            index += 1
+            continue
+        if char == '"':
+            index += 1
+            value = []
+            while index < len(text):
+                if text[index] == "\\" and index + 1 < len(text):
+                    value.append(text[index : index + 2])
+                    index += 2
+                    continue
+                if text[index] == '"':
+                    index += 1
+                    break
+                value.append(text[index])
+                index += 1
+            tokens.append(unescape_vdf("".join(value)))
+            continue
+
+        start = index
+        while index < len(text) and not text[index].isspace() and text[index] not in "{}":
+            index += 1
+        tokens.append(text[start:index])
+    return tokens
+
+
+def parse_vdf(text: str) -> dict[str, Any]:
+    tokens = tokenize_vdf(text)
+    index = 0
+
+    def parse_object(stop_at_brace: bool = False) -> dict[str, Any]:
+        nonlocal index
+        result: dict[str, Any] = {}
+        while index < len(tokens):
+            token = tokens[index]
+            index += 1
+            if token == "}":
+                if stop_at_brace:
+                    break
+                continue
+            if token == "{":
+                continue
+
+            key = token
+            if index < len(tokens) and tokens[index] == "{":
+                index += 1
+                result[key] = parse_object(True)
+            elif index < len(tokens):
+                result[key] = tokens[index]
+                index += 1
+            else:
+                result[key] = ""
+        return result
+
+    return parse_object(False)
+
+
+def registry_steam_path() -> Path | None:
+    if not WINDOWS or winreg is None:
+        return None
+
+    keys = [
+        (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Valve\Steam"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\Valve\Steam"),
+    ]
+    names = ["SteamPath", "InstallPath"]
+
+    for root, subkey in keys:
+        try:
+            with winreg.OpenKey(root, subkey) as key:
+                for name in names:
+                    try:
+                        value, _ = winreg.QueryValueEx(key, name)
+                        if value and Path(value).exists():
+                            return Path(value)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+    return None
+
+
+def candidate_steam_roots() -> list[Path]:
+    candidates: list[Path] = []
+    registry_path = registry_steam_path()
+    if registry_path:
+        candidates.append(registry_path)
+
+    for env_name in ["ProgramFiles(x86)", "ProgramFiles"]:
+        root = os.environ.get(env_name)
+        if root:
+            candidates.append(Path(root) / "Steam")
+
+    seen: set[str] = set()
+    roots: list[Path] = []
+    for candidate in candidates:
+        resolved = candidate.expanduser()
+        key = str(resolved).lower()
+        if key not in seen and resolved.exists():
+            seen.add(key)
+            roots.append(resolved)
+    return roots
+
+
+def steam_library_paths(steam_root: Path) -> list[Path]:
+    libraries = [steam_root]
+    library_files = [
+        steam_root / "steamapps" / "libraryfolders.vdf",
+        steam_root / "config" / "libraryfolders.vdf",
+    ]
+
+    for library_file in library_files:
+        if not library_file.exists():
+            continue
+        try:
+            data = parse_vdf(library_file.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            continue
+
+        folders = data.get("libraryfolders", data)
+        if not isinstance(folders, dict):
+            continue
+
+        for value in folders.values():
+            path_value = ""
+            if isinstance(value, dict):
+                path_value = str(value.get("path", ""))
+            elif isinstance(value, str):
+                path_value = value
+
+            if path_value:
+                library_path = Path(path_value)
+                if library_path.exists():
+                    libraries.append(library_path)
+
+    seen: set[str] = set()
+    result: list[Path] = []
+    for library in libraries:
+        key = str(library).lower()
+        if key not in seen and (library / "steamapps").exists():
+            seen.add(key)
+            result.append(library)
+    return result
+
+
+def find_steam_icon(appid: str, steam_roots: list[Path]) -> str:
+    image_suffixes = {".ico", ".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+    hash_pattern = re.compile(r"^[0-9a-fA-F]{40}$")
+    legacy_names = [
+        f"{appid}_icon.ico",
+        f"{appid}_icon.png",
+        f"{appid}_icon.jpg",
+        f"{appid}_header.jpg",
+        f"{appid}_library_600x900.jpg",
+        f"{appid}_capsule_184x69.jpg",
+    ]
+    app_cache_fallback_names = [
+        "icon.ico",
+        "logo.png",
+        "logo.jpg",
+        "header.jpg",
+        "library_600x900.jpg",
+        "capsule_184x69.jpg",
+        "library_hero.jpg",
+    ]
+
+    for root in steam_roots:
+        cache = root / "appcache" / "librarycache"
+        app_cache = cache / appid
+        steam_games = root / "steam" / "games"
+
+        if app_cache.exists() and app_cache.is_dir():
+            hash_stems: list[str] = []
+            for candidate in app_cache.iterdir():
+                if not candidate.is_file():
+                    continue
+                stem = candidate.stem if candidate.suffix else candidate.name
+                if hash_pattern.match(stem) and stem not in hash_stems:
+                    hash_stems.append(stem)
+
+            for stem in hash_stems:
+                candidate = steam_games / f"{stem}.ico"
+                if candidate.exists():
+                    return str(candidate)
+
+        for name in legacy_names:
+            candidate = cache / name
+            if candidate.exists():
+                return str(candidate)
+
+        if cache.exists():
+            for candidate in cache.glob(f"{appid}*"):
+                if candidate.is_file() and candidate.suffix.lower() in image_suffixes:
+                    return str(candidate)
+
+        if app_cache.exists() and app_cache.is_dir():
+            for name in app_cache_fallback_names:
+                candidate = app_cache / name
+                if candidate.exists():
+                    return str(candidate)
+
+            for candidate in sorted(app_cache.iterdir(), key=lambda path: path.name.lower()):
+                if candidate.is_file() and candidate.suffix.lower() in image_suffixes:
+                    return str(candidate)
+    return ""
+
+
+def installed_steam_games() -> list[dict[str, str]]:
+    steam_roots = candidate_steam_roots()
+    games: list[dict[str, str]] = []
+    seen_appids: set[str] = set()
+
+    for steam_root in steam_roots:
+        for library in steam_library_paths(steam_root):
+            steamapps = library / "steamapps"
+            for manifest in steamapps.glob("appmanifest_*.acf"):
+                try:
+                    data = parse_vdf(manifest.read_text(encoding="utf-8", errors="ignore"))
+                except Exception:
+                    continue
+
+                app_state = data.get("AppState", data)
+                if not isinstance(app_state, dict):
+                    continue
+
+                appid = str(app_state.get("appid", "")).strip()
+                name = str(app_state.get("name", "")).strip()
+                install_dir = str(app_state.get("installdir", "")).strip()
+                if not appid or not name or appid in seen_appids:
+                    continue
+
+                install_path = library / "steamapps" / "common" / install_dir if install_dir else library / "steamapps"
+                games.append(
+                    {
+                        "appid": appid,
+                        "name": name,
+                        "uri": f"steam://rungameid/{appid}",
+                        "install_path": str(install_path) if install_path.exists() else "",
+                        "icon_path": find_steam_icon(appid, steam_roots),
+                    }
+                )
+                seen_appids.add(appid)
+
+    return sorted(games, key=lambda game: game["name"].lower())
+
+
+def is_steam_uri(value: str) -> bool:
+    return value.strip().lower().startswith("steam://")
+
+
+def is_steam_item(item: "LauncherItem") -> bool:
+    return is_steam_uri(item.path)
+
+
+def steam_process_running() -> bool:
+    if not WINDOWS:
+        return False
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq steam.exe"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            creationflags=creationflags,
+            check=False,
+        )
+        return "steam.exe" in result.stdout.lower()
+    except Exception:
+        return False
+
+
+def steam_login_users(steam_roots: list[Path]) -> list[dict[str, str]]:
+    users: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+
+    for root in steam_roots:
+        login_file = root / "config" / "loginusers.vdf"
+        if not login_file.exists():
+            continue
+        try:
+            data = parse_vdf(login_file.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            continue
+
+        user_data = data.get("users", data)
+        if not isinstance(user_data, dict):
+            continue
+
+        for steam_id, value in user_data.items():
+            if steam_id in seen_ids or not isinstance(value, dict):
+                continue
+            users.append(
+                {
+                    "steam_id": str(steam_id),
+                    "account": str(value.get("AccountName", "")),
+                    "persona": str(value.get("PersonaName", "")),
+                    "most_recent": str(value.get("MostRecent", "0")),
+                    "allow_auto_login": str(value.get("AllowAutoLogin", value.get("RememberPassword", "0"))),
+                }
+            )
+            seen_ids.add(steam_id)
+
+    return users
+
+
+def steam_login_status() -> dict[str, Any]:
+    roots = candidate_steam_roots()
+    users = steam_login_users(roots)
+    recent = next((user for user in users if user["most_recent"] == "1"), users[0] if users else None)
+    running = steam_process_running()
+    likely_available = bool(recent and (running or recent["allow_auto_login"] == "1"))
+    return {
+        "installed": bool(roots),
+        "roots": roots,
+        "running": running,
+        "users": users,
+        "recent_user": recent,
+        "likely_login_available": likely_available,
+    }
+
+
+def steam_login_needs_attention(status: dict[str, Any] | None = None) -> bool:
+    status = status or steam_login_status()
+    if not status["installed"]:
+        return False
+    return not bool(status.get("likely_login_available"))
+
+
+class SteamImportWorker(QObject):
+    finished = Signal(object)
+    failed = Signal(str)
+
+    def run(self) -> None:
+        try:
+            self.finished.emit(installed_steam_games())
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+@dataclass
+class LauncherItem:
+    id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    name: str = ""
+    path: str = ""
+    shortcut_path: str = ""
+    arguments: str = ""
+    working_dir: str = ""
+    icon_path: str = ""
+    category: str = "General"
+    favorite: bool = False
+    added_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "LauncherItem":
+        item = cls()
+        for key in asdict(item):
+            if key in data and data[key] is not None:
+                setattr(item, key, data[key])
+        item.favorite = bool(item.favorite)
+        item.category = item.category or "General"
+        item.name = item.name or Path(item.path).stem or "Untitled"
+        return item
+
+
+class LauncherStore:
+    def __init__(self, data_path: Path) -> None:
+        self.data_path = data_path
+        self.items: list[LauncherItem] = []
+        self._items_by_id: dict[str, LauncherItem] = {}
+
+    def rebuild_index(self) -> None:
+        self._items_by_id = {item.id: item for item in self.items}
+
+    def load(self) -> None:
+        if not self.data_path.exists():
+            self.items = []
+            self.rebuild_index()
+            return
+
+        try:
+            raw = self.data_path.read_text(encoding="utf-8")
+            data = json.loads(raw) if raw.strip() else []
+            self.items = [LauncherItem.from_dict(item) for item in data if isinstance(item, dict)]
+            self.rebuild_index()
+        except Exception as exc:
+            QMessageBox.warning(
+                None,
+                tr_text("load_error_title"),
+                tr_text("load_error_message", error=exc),
+            )
+            self.items = []
+            self.rebuild_index()
+
+    def save(self) -> None:
+        self.rebuild_index()
+        data = [asdict(item) for item in self.items]
+        self.data_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def get(self, item_id: str | None) -> LauncherItem | None:
+        if not item_id:
+            return None
+        if len(self._items_by_id) != len(self.items) or item_id not in self._items_by_id:
+            self.rebuild_index()
+        return self._items_by_id.get(item_id)
+
+    def remove(self, item_id: str) -> None:
+        self.items = [item for item in self.items if item.id != item_id]
+        self.rebuild_index()
+
+    def categories(self) -> list[str]:
+        values = sorted({item.category.strip() for item in self.items if item.category.strip()})
+        return values or ["General"]
+
+
+def is_uri(value: str) -> bool:
+    value = value.strip()
+    if re.match(r"^[a-zA-Z]:[\\/]", value):
+        return False
+    return bool(re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", value))
+
+
+def normalize_icon_location(value: str) -> str:
+    value = value.strip()
+    if not value:
+        return ""
+
+    if value.startswith('"'):
+        end_quote = value.find('"', 1)
+        if end_quote > 1:
+            quoted = value[1:end_quote]
+            if Path(quoted).exists():
+                return quoted
+
+    if Path(value).exists():
+        return value
+
+    if "," in value:
+        candidate = value.rsplit(",", 1)[0].strip().strip('"')
+        if Path(candidate).exists():
+            return candidate
+
+    return ""
+
+
+def shortcut_info(path: str) -> dict[str, str]:
+    if not WINDOWS or not path.lower().endswith(".lnk"):
+        return {}
+
+    command = (
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:SHORTCUT_PATH);"
+        "[pscustomobject]@{"
+        "TargetPath=$s.TargetPath;"
+        "Arguments=$s.Arguments;"
+        "WorkingDirectory=$s.WorkingDirectory;"
+        "IconLocation=$s.IconLocation"
+        "} | ConvertTo-Json -Compress"
+    )
+    env = os.environ.copy()
+    env["SHORTCUT_PATH"] = path
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            env=env,
+            creationflags=creationflags,
+            check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            parsed = json.loads(result.stdout)
+            return {key: str(parsed.get(key) or "") for key in parsed}
+    except Exception:
+        return {}
+
+    return {}
+
+
+def item_from_path(path: str) -> LauncherItem:
+    file_path = Path(path)
+    extension = file_path.suffix.lower()
+    item = LauncherItem(
+        name=file_path.stem or file_path.name,
+        path=str(file_path),
+        shortcut_path=str(file_path) if extension == ".lnk" else "",
+        working_dir=str(file_path.parent) if file_path.exists() else "",
+        icon_path=str(file_path),
+        category="General",
+    )
+
+    info = shortcut_info(str(file_path))
+    if info:
+        if info.get("TargetPath"):
+            item.path = info["TargetPath"]
+        if info.get("Arguments"):
+            item.arguments = info["Arguments"]
+        if info.get("WorkingDirectory"):
+            item.working_dir = info["WorkingDirectory"]
+        icon_path = normalize_icon_location(info.get("IconLocation", ""))
+        if icon_path:
+            item.icon_path = icon_path
+        elif info.get("TargetPath") and Path(info["TargetPath"]).exists():
+            item.icon_path = info["TargetPath"]
+
+    return item
+
+
+def shell_execute(path: str, arguments: str = "", working_dir: str = "") -> None:
+    if WINDOWS:
+        shell32 = ctypes.windll.shell32
+        result = shell32.ShellExecuteW(
+            None,
+            "open",
+            path,
+            arguments or None,
+            working_dir or None,
+            1,
+        )
+        if result <= 32:
+            raise OSError(f"ShellExecute failed with code {result}")
+        return
+
+    args = [path] + shlex.split(arguments)
+    subprocess.Popen(args, cwd=working_dir or None)
+
+
+def dropped_local_paths(mime_data: Any) -> list[str]:
+    if not mime_data.hasUrls():
+        return []
+    return [url.toLocalFile() for url in mime_data.urls() if url.isLocalFile() and url.toLocalFile()]
+
+
+class IconOnlyItemDelegate(QStyledItemDelegate):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.steam_badge_pixmap = QPixmap()
+        for candidate in STEAM_BADGE_CANDIDATES:
+            pixmap = QPixmap(str(candidate))
+            if not pixmap.isNull():
+                self.steam_badge_pixmap = pixmap
+                break
+
+    def favorite_badge_polygon(self, center: QPointF, outer_radius: float, inner_radius: float) -> QPolygonF:
+        points = []
+        for index in range(10):
+            angle = -math.pi / 2 + index * math.pi / 5
+            radius = outer_radius if index % 2 == 0 else inner_radius
+            points.append(QPointF(center.x() + math.cos(angle) * radius, center.y() + math.sin(angle) * radius))
+        return QPolygonF(points)
+
+    def item_content_rect(self, option_rect: QRect) -> QRect:
+        return option_rect.adjusted(4, 4, -4, -4)
+
+    def badge_size_for_item_rect(self, item_rect: QRect) -> int:
+        return max(14, min(24, item_rect.width() // 4, item_rect.height() // 4))
+
+    def badge_rects_for_item_rect(self, item_rect: QRect, is_steam: bool) -> tuple[QRect, QRect]:
+        badge_size = self.badge_size_for_item_rect(item_rect)
+        steam_rect = QRect(
+            item_rect.right() - badge_size + 1,
+            item_rect.top(),
+            badge_size,
+            badge_size,
+        )
+        favorite_rect = steam_rect.translated(-(badge_size + 3), 0) if is_steam else steam_rect
+        return favorite_rect, steam_rect
+
+    def draw_favorite_badge(self, painter: QPainter, rect: QRect, palette: dict[str, str], active: bool = True) -> None:
+        shadow_rect = rect.translated(1, 1)
+        shadow = QColor(0, 0, 0, 125 if active else 80)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(shadow)
+        painter.drawEllipse(shadow_rect)
+
+        badge_fill = qcolor(palette["accent"] if active else palette["button_hover"])
+        badge_fill.setAlpha(235 if active else 215)
+        badge_border = qcolor(palette["text"] if active else palette["accent"])
+        badge_border.setAlpha(210 if active else 235)
+        painter.setPen(QPen(badge_border, 1.2))
+        painter.setBrush(badge_fill)
+        painter.drawEllipse(rect)
+
+        center = QPointF(rect.center())
+        outer = rect.width() * 0.34
+        star = self.favorite_badge_polygon(center, outer, outer * 0.45)
+        painter.setPen(QPen(QColor(0, 0, 0, 90 if active else 55), 0.8))
+        star_color = QColor(255, 255, 255, 245)
+        star_color.setAlpha(245 if active else 225)
+        painter.setBrush(star_color)
+        painter.drawPolygon(star)
+
+        if not active:
+            bubble_size = max(9, int(rect.width() * 0.46))
+            bubble_rect = QRect(
+                rect.right() - bubble_size + 2,
+                rect.bottom() - bubble_size + 2,
+                bubble_size,
+                bubble_size,
+            )
+            bubble_fill = qcolor(palette["text"])
+            bubble_fill.setAlpha(245)
+            bubble_border = qcolor(palette["accent"])
+            bubble_border.setAlpha(245)
+            painter.setPen(QPen(bubble_border, 1.1))
+            painter.setBrush(bubble_fill)
+            painter.drawEllipse(bubble_rect)
+
+            plus_size = max(4.0, bubble_rect.width() * 0.42)
+            plus_center = QPointF(bubble_rect.center())
+            plus_pen = QPen(qcolor(palette["accent"]), max(1.5, bubble_rect.width() * 0.14))
+            plus_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(plus_pen)
+            painter.drawLine(
+                QPointF(plus_center.x() - plus_size / 2, plus_center.y()),
+                QPointF(plus_center.x() + plus_size / 2, plus_center.y()),
+            )
+            painter.drawLine(
+                QPointF(plus_center.x(), plus_center.y() - plus_size / 2),
+                QPointF(plus_center.x(), plus_center.y() + plus_size / 2),
+            )
+
+    def draw_steam_badge(self, painter: QPainter, rect: QRect, palette: dict[str, str]) -> None:
+        if not self.steam_badge_pixmap.isNull():
+            painter.drawPixmap(
+                rect,
+                self.steam_badge_pixmap.scaled(
+                    rect.size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                ),
+            )
+            return
+
+        shadow_rect = rect.translated(1, 1)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 135))
+        painter.drawEllipse(shadow_rect)
+
+        badge_fill = qcolor("#0b5f8f")
+        badge_fill.setAlpha(245)
+        painter.setPen(QPen(qcolor(palette["text"]), 1.0))
+        painter.setBrush(badge_fill)
+        painter.drawEllipse(rect)
+
+        size = max(1, rect.width())
+        x = rect.left()
+        y = rect.top()
+        upper = QPointF(x + size * 0.68, y + size * 0.34)
+        lower = QPointF(x + size * 0.33, y + size * 0.66)
+        arm_pen = QPen(QColor(255, 255, 255, 245), max(2.0, size * 0.15))
+        arm_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(arm_pen)
+        painter.drawLine(lower, upper)
+
+        painter.setPen(QPen(QColor(255, 255, 255, 245), max(1.2, size * 0.10)))
+        painter.setBrush(badge_fill)
+        painter.drawEllipse(upper, size * 0.22, size * 0.22)
+        painter.drawEllipse(lower, size * 0.16, size * 0.16)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 245))
+        painter.drawEllipse(upper, size * 0.09, size * 0.09)
+
+    def paint(self, painter: QPainter, option, index) -> None:  # noqa: ANN001
+        widget = option.widget
+        window = widget.window() if widget is not None else None
+        skin = getattr(window, "skin", SkinSettings())
+        palette = skin.palette()
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        item_rect = self.item_content_rect(option.rect)
+        is_add_action = bool(index.data(ADD_ACTION_ROLE))
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if selected or hovered:
+            fill = qcolor(palette["selection"] if selected else palette["button_hover"])
+            fill.setAlpha(210 if selected else 120)
+            border = qcolor(palette["selection_border"] if selected else palette["accent"])
+            border.setAlpha(220 if selected else 130)
+            painter.setPen(border)
+            painter.setBrush(fill)
+            painter.drawRoundedRect(item_rect, 8, 8)
+
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        if isinstance(icon, QIcon) and not icon.isNull():
+            base_size = widget.iconSize() if widget is not None else QSize(DEFAULT_ICON_SIZE, DEFAULT_ICON_SIZE)
+            boost = 0
+            if selected or hovered:
+                boost = max(2, min(8, base_size.width() // 14))
+            max_width = max(1, item_rect.width() - 12)
+            max_height = max(1, item_rect.height() - 12)
+            icon_width = min(max_width, base_size.width() + boost)
+            icon_height = min(max_height, base_size.height() + boost)
+            icon_rect = QRect(
+                item_rect.center().x() - icon_width // 2,
+                item_rect.center().y() - icon_height // 2,
+                icon_width,
+                icon_height,
+            )
+            mode = QIcon.Mode.Normal if option.state & QStyle.StateFlag.State_Enabled else QIcon.Mode.Disabled
+            state = QIcon.State.On if selected else QIcon.State.Off
+            icon.paint(painter, icon_rect, Qt.AlignmentFlag.AlignCenter, mode, state)
+
+        is_favorite = bool(index.data(FAVORITE_ROLE))
+        is_steam = bool(index.data(STEAM_ROLE))
+        show_favorite_hint = hovered and not selected and not is_favorite and not is_add_action
+        if is_favorite or is_steam or show_favorite_hint:
+            favorite_rect, steam_rect = self.badge_rects_for_item_rect(item_rect, is_steam)
+            if is_steam:
+                self.draw_steam_badge(painter, steam_rect, palette)
+            if is_favorite:
+                self.draw_favorite_badge(painter, favorite_rect, palette)
+            elif show_favorite_hint:
+                self.draw_favorite_badge(painter, favorite_rect.adjusted(-2, -2, 2, 2), palette, active=False)
+
+        painter.restore()
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: ANN001
+        widget = option.widget
+        if widget is not None:
+            return widget.gridSize()
+        return super().sizeHint(option, index)
+
+
+class AppListWidget(QListWidget):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.drag_highlight_active = False
+        self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)
+        self.setDragEnabled(False)
+        self.setDropIndicatorShown(False)
+        self.setDefaultDropAction(Qt.DropAction.CopyAction)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+        self.setItemDelegate(IconOnlyItemDelegate(self))
+
+    def set_drag_highlight_active(self, active: bool) -> None:
+        active = bool(active)
+        if self.drag_highlight_active == active:
+            return
+        self.drag_highlight_active = active
+        self.viewport().update()
+
+    def is_add_action_item(self, item: QListWidgetItem | None) -> bool:
+        return bool(item is not None and item.data(ADD_ACTION_ROLE))
+
+    def trigger_add_action(self) -> None:
+        window = self.window()
+        if hasattr(window, "add_files_dialog"):
+            window.add_files_dialog()
+
+    def favorite_badge_rect_for_item(self, item: QListWidgetItem | None) -> QRect:
+        if item is None or self.is_add_action_item(item):
+            return QRect()
+
+        item_rect = self.visualItemRect(item)
+        if item_rect.isNull() or item_rect.width() <= 0 or item_rect.height() <= 0:
+            return QRect()
+
+        delegate = self.itemDelegate()
+        is_steam = bool(item.data(STEAM_ROLE))
+        if isinstance(delegate, IconOnlyItemDelegate):
+            content_rect = delegate.item_content_rect(item_rect)
+            favorite_rect, _ = delegate.badge_rects_for_item_rect(content_rect, is_steam)
+        else:
+            content_rect = item_rect.adjusted(4, 4, -4, -4)
+            badge_size = max(14, min(24, content_rect.width() // 4, content_rect.height() // 4))
+            favorite_rect = QRect(
+                content_rect.right() - badge_size + 1,
+                content_rect.top(),
+                badge_size,
+                badge_size,
+            )
+            if is_steam:
+                favorite_rect.translate(-(badge_size + 3), 0)
+
+        return favorite_rect.adjusted(-7, -7, 7, 7)
+
+    def favorite_badge_item_at(self, point: QPoint) -> QListWidgetItem | None:
+        item = self.itemAt(point)
+        if item is None:
+            return None
+        return item if self.favorite_badge_rect_for_item(item).contains(point) else None
+
+    def paintEvent(self, event) -> None:  # noqa: ANN001
+        super().paintEvent(event)
+        if not self.drag_highlight_active:
+            return
+
+        window = self.window()
+        skin = getattr(window, "skin", SkinSettings())
+        palette = skin.palette()
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        panel_rect = self.viewport().rect().adjusted(6, 6, -6, -6)
+        if self.drag_highlight_active:
+            fill = qcolor(palette["selection"])
+            fill.setAlpha(55)
+            border = qcolor(palette["accent"])
+            border.setAlpha(230)
+            painter.setPen(QPen(border, 2))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(panel_rect, 8, 8)
+
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:  # noqa: ANN001
+        if event.button() == Qt.MouseButton.LeftButton:
+            item = self.itemAt(event.position().toPoint())
+            favorite_item = self.favorite_badge_item_at(event.position().toPoint())
+            if favorite_item is not None:
+                self.setCurrentItem(favorite_item)
+                window = self.window()
+                if hasattr(window, "toggle_item_favorite"):
+                    window.toggle_item_favorite(favorite_item.data(Qt.ItemDataRole.UserRole))
+                event.accept()
+                return
+            if self.is_add_action_item(item):
+                self.trigger_add_action()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: ANN001
+        if event.button() == Qt.MouseButton.LeftButton and self.favorite_badge_item_at(event.position().toPoint()) is not None:
+            event.accept()
+            return
+        if self.is_add_action_item(self.itemAt(event.position().toPoint())):
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: ANN001
+        if self.favorite_badge_item_at(event.position().toPoint()) is not None:
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.viewport().unsetCursor()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: ANN001
+        self.viewport().unsetCursor()
+        super().leaveEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: ANN001
+        if event.key() in {Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space}:
+            if self.is_add_action_item(self.currentItem()):
+                self.trigger_add_action()
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: ANN001
+        if dropped_local_paths(event.mimeData()):
+            self.set_drag_highlight_active(True)
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: ANN001
+        if dropped_local_paths(event.mimeData()):
+            self.set_drag_highlight_active(True)
+            event.acceptProposedAction()
+        else:
+            super().dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: ANN001
+        self.set_drag_highlight_active(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: ANN001
+        self.set_drag_highlight_active(False)
+        window = self.window()
+        paths = dropped_local_paths(event.mimeData())
+        if paths and hasattr(window, "add_paths"):
+            window.add_paths(paths)
+            event.acceptProposedAction()
+            return
+        super().dropEvent(event)
+
+
+class BackgroundWidget(QWidget):
+    def __init__(self, skin: SkinSettings, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.skin = skin
+        self.background_pixmap = QPixmap()
+        self.cached_background_pixmap = QPixmap()
+        self.cached_background_key: tuple[int, int, int, int, int, int, str, str, str] | None = None
+        self.asset_pixmaps: dict[str, QPixmap] = {}
+        self.content_top_offset = 0
+        self.setAutoFillBackground(False)
+        self.set_skin(skin)
+
+    def set_content_top_offset(self, offset: int) -> None:
+        self.content_top_offset = max(0, offset)
+        self.update()
+
+    def invalidate_background_cache(self) -> None:
+        self.cached_background_pixmap = QPixmap()
+        self.cached_background_key = None
+
+    def set_skin(self, skin: SkinSettings) -> None:
+        self.skin = skin
+        background_path = background_image_path(skin.background_image)
+        if background_path is not None and background_path.exists():
+            self.background_pixmap = QPixmap(str(background_path))
+        else:
+            self.background_pixmap = QPixmap()
+        self.invalidate_background_cache()
+        self.asset_pixmaps = {}
+        for key in ("main_frame", "detail_frame"):
+            asset_path = skin_asset_path(skin_asset_patch(skin).get(key, ""))
+            if asset_path is not None:
+                pixmap = QPixmap(str(asset_path))
+                if not pixmap.isNull():
+                    self.asset_pixmaps[key] = pixmap
+        self.update()
+
+    def draw_nine_patch(self, painter: QPainter, pixmap: QPixmap, rect: QRect, margin: int) -> None:
+        if pixmap.isNull() or rect.width() <= 0 or rect.height() <= 0:
+            return
+
+        margin = max(0, min(margin, pixmap.width() // 2, pixmap.height() // 2, rect.width() // 2, rect.height() // 2))
+        if margin <= 0:
+            painter.drawPixmap(rect, pixmap)
+            return
+
+        sw = pixmap.width()
+        sh = pixmap.height()
+        dw = rect.width()
+        dh = rect.height()
+        sx = [0, margin, sw - margin, sw]
+        sy = [0, margin, sh - margin, sh]
+        dx = [rect.left(), rect.left() + margin, rect.right() + 1 - margin, rect.right() + 1]
+        dy = [rect.top(), rect.top() + margin, rect.bottom() + 1 - margin, rect.bottom() + 1]
+
+        for row in range(3):
+            for col in range(3):
+                source = QRect(sx[col], sy[row], sx[col + 1] - sx[col], sy[row + 1] - sy[row])
+                target = QRect(dx[col], dy[row], dx[col + 1] - dx[col], dy[row + 1] - dy[row])
+                if source.width() > 0 and source.height() > 0 and target.width() > 0 and target.height() > 0:
+                    painter.drawPixmap(target, pixmap, source)
+
+    def background_reference_size(self, ui: dict[str, Any]) -> QSize:
+        mode = str(ui.get("background_crop_mode", "advanced")).strip().lower()
+        if mode in {"current", "fit_current", "window"}:
+            return self.size()
+
+        advanced_width = int_patch_value(ui, "advanced_window_width", DEFAULT_ADVANCED_WINDOW_WIDTH, 800, 2400)
+        reference_height = int_patch_value(ui, "window_height", DEFAULT_WINDOW_HEIGHT, 400, 1600)
+        return QSize(max(self.width(), advanced_width), max(self.height(), reference_height))
+
+    def background_for_current_size(self, ui: dict[str, Any]) -> QPixmap:
+        if self.background_pixmap.isNull() or self.width() <= 0 or self.height() <= 0:
+            return QPixmap()
+
+        horizontal_anchor = str(ui.get("background_anchor", "center")).strip().lower()
+        vertical_anchor = str(ui.get("background_vertical_anchor", "center")).strip().lower()
+        crop_mode = str(ui.get("background_crop_mode", "advanced")).strip().lower()
+        reference_size = self.background_reference_size(ui)
+        cache_key = (
+            int(self.background_pixmap.cacheKey()),
+            self.width(),
+            self.height(),
+            reference_size.width(),
+            reference_size.height(),
+            int(bool(self.skin.detail_panel_visible)),
+            horizontal_anchor,
+            vertical_anchor,
+            crop_mode,
+        )
+        if self.cached_background_key == cache_key and not self.cached_background_pixmap.isNull():
+            return self.cached_background_pixmap
+
+        scaled = self.background_pixmap.scaled(
+            reference_size,
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        if horizontal_anchor == "left":
+            x = 0
+        elif horizontal_anchor == "right":
+            x = max(0, scaled.width() - reference_size.width())
+        else:
+            x = max(0, (scaled.width() - reference_size.width()) // 2)
+        if vertical_anchor == "top":
+            y = 0
+        elif vertical_anchor == "bottom":
+            y = max(0, scaled.height() - reference_size.height())
+        else:
+            y = max(0, (scaled.height() - reference_size.height()) // 2)
+
+        reference_pixmap = scaled.copy(x, y, reference_size.width(), reference_size.height())
+        self.cached_background_pixmap = reference_pixmap.copy(0, 0, self.width(), self.height())
+        self.cached_background_key = cache_key
+        return self.cached_background_pixmap
+
+    def paintEvent(self, event) -> None:  # noqa: ANN001
+        del event
+        painter = QPainter(self)
+        palette = self.skin.palette()
+        ui = skin_ui_patch(self.skin)
+        painter.fillRect(self.rect(), qcolor(palette["base"]))
+
+        if not self.background_pixmap.isNull():
+            painter.drawPixmap(0, 0, self.background_for_current_size(ui))
+
+            overlay = QColor(0, 0, 0)
+            overlay.setAlpha(int(255 * (self.skin.overlay / 100)))
+            painter.fillRect(self.rect(), overlay)
+
+        root_margin = int_patch_value(ui, "root_margin", 16, 0, 64)
+        panel_spacing = int_patch_value(ui, "panel_spacing", 14, 0, 48)
+        detail_width = int_patch_value(ui, "detail_panel_width", 370, 280, 520)
+        frame_slice = int_patch_value(ui, "frame_slice", 28, 0, 96)
+        detail_frame_slice = int_patch_value(ui, "detail_frame_slice", 28, 0, 96)
+
+        top_offset = self.content_top_offset
+        content_height = max(0, self.height() - top_offset - root_margin * 2)
+        detail_visible = bool(self.skin.detail_panel_visible)
+        detail_frame = self.asset_pixmaps.get("detail_frame")
+        main_frame = self.asset_pixmaps.get("main_frame")
+
+        if detail_visible:
+            detail_rect = QRect(
+                max(root_margin, self.width() - root_margin - detail_width),
+                top_offset + root_margin,
+                detail_width,
+                content_height,
+            )
+            main_width = max(0, self.width() - root_margin * 2 - panel_spacing - detail_width)
+            if detail_frame is not None:
+                self.draw_nine_patch(painter, detail_frame, detail_rect, detail_frame_slice)
+        else:
+            main_width = max(0, self.width() - root_margin * 2)
+
+        main_rect = QRect(root_margin, top_offset + root_margin, main_width, content_height)
+        if main_frame is not None:
+            self.draw_nine_patch(painter, main_frame, main_rect, frame_slice)
+
+        painter.end()
+
+
+class WindowTitleBar(QFrame):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._drag_offset: QPoint | None = None
+
+    def mousePressEvent(self, event) -> None:  # noqa: ANN001
+        if event.button() == Qt.MouseButton.LeftButton:
+            window = self.window()
+            self._drag_offset = event.globalPosition().toPoint() - window.frameGeometry().topLeft()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: ANN001
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            window = self.window()
+            if not window.isMaximized() and not window.isFullScreen():
+                window.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: ANN001
+        self._drag_offset = None
+        super().mouseReleaseEvent(event)
+
+
+class UriDialog(QDialog):
+    def __init__(self, categories: list[str], language: str = DEFAULT_LANGUAGE, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.language = language if language in SUPPORTED_LANGUAGES else DEFAULT_LANGUAGE
+        self.setWindowTitle(self.t("add_uri_title"))
+        self.setMinimumWidth(420)
+
+        self.name_edit = QLineEdit()
+        self.uri_edit = QLineEdit()
+        self.uri_edit.setPlaceholderText(self.t("uri_placeholder"))
+        self.category_combo = QComboBox()
+        self.category_combo.setEditable(True)
+        self.category_combo.addItems(categories)
+
+        form = QFormLayout()
+        form.addRow(self.t("name"), self.name_edit)
+        form.addRow("URI", self.uri_edit)
+        form.addRow(self.t("category"), self.category_combo)
+
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        set_dialog_button_texts(self.buttons, self.language)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self.buttons)
+
+    def t(self, key: str, **values: Any) -> str:
+        return tr_text(key, self.language, **values)
+
+    def accept(self) -> None:
+        if not self.name_edit.text().strip() or not self.uri_edit.text().strip():
+            QMessageBox.information(self, self.t("missing_value_title"), self.t("missing_uri_message"))
+            return
+        if not is_uri(self.uri_edit.text()):
+            QMessageBox.information(self, self.t("invalid_uri_title"), self.t("invalid_uri_message"))
+            return
+        super().accept()
+
+    def to_item(self) -> LauncherItem:
+        return LauncherItem(
+            name=self.name_edit.text().strip(),
+            path=self.uri_edit.text().strip(),
+            category=self.category_combo.currentText().strip() or "General",
+        )
+
+
+class SkinPreviewWidget(QWidget):
+    def __init__(self, settings: SkinSettings, language: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self.language = language
+        self.background_pixmap = QPixmap()
+        self.setMinimumSize(250, 270)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.set_settings(settings, language)
+
+    def set_settings(self, settings: SkinSettings, language: str | None = None) -> None:
+        self.settings = settings
+        if language is not None:
+            self.language = language
+        background_path = background_image_path(settings.background_image)
+        if background_path is not None:
+            self.background_pixmap = QPixmap(str(background_path))
+        else:
+            self.background_pixmap = QPixmap()
+        self.update()
+
+    def t(self, key: str, **values: Any) -> str:
+        return tr_text(key, self.language, **values)
+
+    def paintEvent(self, event) -> None:  # noqa: ANN001
+        del event
+        palette = self.settings.palette()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        root = self.rect().adjusted(10, 10, -10, -10)
+        border_alpha = int(255 * (max(0, min(100, self.settings.border_opacity)) / 100))
+        border_color = qcolor(palette["border"])
+        border_color.setAlpha(border_alpha)
+        painter.setPen(QPen(border_color, 1))
+        painter.setBrush(qcolor(palette["base"]))
+        painter.drawRoundedRect(root, 10, 10)
+
+        if not self.background_pixmap.isNull():
+            target = root.adjusted(1, 1, -1, -1)
+            scaled = self.background_pixmap.scaled(
+                target.size(),
+                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            source = QRect(
+                max(0, (scaled.width() - target.width()) // 2),
+                max(0, (scaled.height() - target.height()) // 2),
+                target.width(),
+                target.height(),
+            )
+            painter.drawPixmap(target, scaled, source)
+            overlay = QColor(0, 0, 0)
+            overlay.setAlpha(int(255 * (self.settings.overlay / 100)))
+            painter.fillRect(target, overlay)
+
+        title_rect = QRect(root.left() + 14, root.top() + 12, root.width() - 28, 22)
+        painter.setPen(qcolor(palette["text"]))
+        painter.setFont(QFont("Malgun Gothic", 10, QFont.Weight.Bold))
+        painter.drawText(title_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.t("skin_preview_section"))
+
+        content = root.adjusted(14, 44, -14, -14)
+        list_rect = QRect(content.left(), content.top(), content.width(), int(content.height() * 0.48))
+        detail_rect = QRect(content.left(), list_rect.bottom() + 12, content.width(), content.bottom() - list_rect.bottom() - 12)
+
+        panel_alpha = int(255 * (max(0, min(100, self.settings.panel_opacity)) / 100))
+        panel_fill = qcolor(palette["panel"])
+        panel_fill.setAlpha(max(45, panel_alpha))
+        painter.setPen(QPen(border_color, 1))
+        painter.setBrush(panel_fill)
+        painter.drawRoundedRect(list_rect, 8, 8)
+        painter.drawRoundedRect(detail_rect, 8, 8)
+
+        painter.setPen(qcolor(palette["muted"]))
+        painter.setFont(QFont("Malgun Gothic", 8, QFont.Weight.Bold))
+        painter.drawText(list_rect.adjusted(10, 8, -10, -8), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, self.t("skin_preview_list"))
+
+        icon_y = list_rect.top() + 42
+        for index, letter in enumerate(["A", "S", "+"]):
+            icon_rect = QRect(list_rect.left() + 18 + index * 54, icon_y, 38, 38)
+            fill = qcolor(palette["selection"] if index == 0 else palette["button"])
+            icon_border = qcolor(palette["accent"] if index == 0 else palette["border"])
+            icon_border.setAlpha(border_alpha)
+            painter.setPen(QPen(icon_border, 1))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(icon_rect, 7, 7)
+            painter.setPen(qcolor(palette["text"]))
+            painter.setFont(QFont("Malgun Gothic", 12, QFont.Weight.Bold))
+            painter.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, letter)
+
+        painter.setPen(qcolor(palette["text"]))
+        painter.setFont(QFont("Malgun Gothic", 9, QFont.Weight.Bold))
+        painter.drawText(detail_rect.adjusted(12, 10, -12, -10), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop, self.t("skin_preview_detail"))
+
+        input_rect = QRect(detail_rect.left() + 12, detail_rect.top() + 42, detail_rect.width() - 24, 28)
+        painter.setPen(QPen(border_color, 1))
+        painter.setBrush(qcolor(palette["panel_alt"]))
+        painter.drawRoundedRect(input_rect, 6, 6)
+        painter.setPen(qcolor(palette["muted"]))
+        painter.setFont(QFont("Malgun Gothic", 8))
+        painter.drawText(input_rect.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, "Sample")
+
+        button_rect = QRect(detail_rect.left() + 12, detail_rect.bottom() - 42, 84, 28)
+        button_border = qcolor(palette["accent"])
+        button_border.setAlpha(border_alpha)
+        painter.setPen(QPen(button_border, 1))
+        painter.setBrush(qcolor(palette["button"]))
+        painter.drawRoundedRect(button_rect, 6, 6)
+        painter.setPen(qcolor(palette["text"]))
+        painter.setFont(QFont("Malgun Gothic", 8, QFont.Weight.Bold))
+        painter.drawText(button_rect, Qt.AlignmentFlag.AlignCenter, self.t("skin_preview_button"))
+        painter.end()
+
+
+class SkinDialog(QDialog):
+    def __init__(self, settings: SkinSettings, language: str = DEFAULT_LANGUAGE, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.language = language if language in SUPPORTED_LANGUAGES else DEFAULT_LANGUAGE
+        self.setObjectName("skinDialog")
+        self.setWindowTitle(self.t("skin_title"))
+        self.setMinimumSize(780, 440)
+        self.settings = SkinSettings(
+            preset=settings.preset,
+            accent=settings.accent,
+            font_color=settings.font_color,
+            background_image=settings.background_image,
+            patch_file=settings.patch_file,
+            overlay=settings.overlay,
+            panel_opacity=settings.panel_opacity,
+            border_opacity=settings.border_opacity,
+            language=settings.language,
+            detail_panel_visible=settings.detail_panel_visible,
+            icon_size=settings.icon_size,
+        )
+        self.active_patch_file = self.settings.patch_file
+        self.skin_profiles = discover_skin_profiles(self.settings.patch_file)
+
+        self.profile_combo = QComboBox()
+        self.profile_combo.addItem(self.t("skin_profile_none"), "")
+        for profile in self.skin_profiles:
+            self.profile_combo.addItem(profile["name"], profile["patch_file"])
+        current_profile_index = self.profile_combo.findData(self.settings.patch_file)
+        self.profile_combo.setCurrentIndex(current_profile_index if current_profile_index >= 0 else 0)
+
+        self.profile_description = QLabel()
+        self.profile_description.setWordWrap(True)
+        self.profile_description.setObjectName("skinNotice")
+
+        self.preset_combo = QComboBox()
+        self.preset_combo.addItems(SKIN_PRESETS.keys())
+        self.preset_combo.setCurrentText(self.settings.preset)
+
+        self.accent_edit = QLineEdit(self.settings.accent)
+        self.accent_edit.setReadOnly(True)
+        self.accent_button = QPushButton(self.t("choose"))
+        self.accent_button.setMinimumWidth(88)
+
+        accent_row = QHBoxLayout()
+        accent_row.addWidget(self.accent_edit, 1)
+        accent_row.addWidget(self.accent_button)
+
+        self.font_color_edit = QLineEdit(self.settings.font_color)
+        self.font_color_edit.setReadOnly(True)
+        self.font_color_button = QPushButton(self.t("choose"))
+        self.font_color_button.setMinimumWidth(88)
+        self.clear_font_color_button = QPushButton(self.t("clear"))
+
+        font_color_row = QHBoxLayout()
+        font_color_row.addWidget(self.font_color_edit, 1)
+        font_color_row.addWidget(self.font_color_button)
+        font_color_row.addWidget(self.clear_font_color_button)
+
+        self.background_edit = QLineEdit(self.settings.background_image)
+        self.background_button = QPushButton(self.t("browse"))
+        self.clear_background_button = QPushButton(self.t("clear"))
+
+        background_row = QHBoxLayout()
+        background_row.addWidget(self.background_edit, 1)
+        background_row.addWidget(self.background_button)
+        background_row.addWidget(self.clear_background_button)
+
+        self.overlay_slider = QSlider(Qt.Orientation.Horizontal)
+        self.overlay_slider.setRange(0, 95)
+        self.overlay_slider.setValue(self.settings.overlay)
+        self.overlay_label = QLabel()
+        self.update_overlay_label()
+
+        overlay_row = QHBoxLayout()
+        overlay_row.addWidget(self.overlay_slider, 1)
+        overlay_row.addWidget(self.overlay_label)
+
+        self.panel_opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.panel_opacity_slider.setRange(0, 100)
+        self.panel_opacity_slider.setValue(self.settings.panel_opacity)
+        self.panel_opacity_label = QLabel()
+        self.update_panel_opacity_label()
+
+        panel_opacity_row = QHBoxLayout()
+        panel_opacity_row.addWidget(self.panel_opacity_slider, 1)
+        panel_opacity_row.addWidget(self.panel_opacity_label)
+
+        self.border_opacity_slider = QSlider(Qt.Orientation.Horizontal)
+        self.border_opacity_slider.setRange(0, 100)
+        self.border_opacity_slider.setValue(self.settings.border_opacity)
+        self.border_opacity_label = QLabel()
+        self.update_border_opacity_label()
+
+        border_opacity_row = QHBoxLayout()
+        border_opacity_row.addWidget(self.border_opacity_slider, 1)
+        border_opacity_row.addWidget(self.border_opacity_label)
+
+        profile_group = QGroupBox(self.t("skin_profile_section"))
+        profile_form = QFormLayout(profile_group)
+        profile_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        profile_form.addRow(self.t("skin_profile"), self.profile_combo)
+        profile_form.addRow("", self.profile_description)
+
+        basic_group = QGroupBox(self.t("skin_basic_section"))
+        basic_form = QFormLayout(basic_group)
+        basic_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        basic_form.addRow(self.t("preset"), self.preset_combo)
+        basic_form.addRow(self.t("accent"), accent_row)
+        basic_form.addRow(self.t("font_color"), font_color_row)
+
+        background_group = QGroupBox(self.t("skin_background_section"))
+        background_form = QFormLayout(background_group)
+        background_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        background_form.addRow(self.t("background_image"), background_row)
+        background_form.addRow(self.t("image_overlay"), overlay_row)
+        background_form.addRow(self.t("panel_opacity"), panel_opacity_row)
+        background_form.addRow(self.t("border_opacity"), border_opacity_row)
+
+        background_notice = QLabel(self.t("skin_background_notice"))
+        background_notice.setWordWrap(True)
+        background_notice.setObjectName("skinNotice")
+        background_form.addRow("", background_notice)
+
+        self.preview_widget = SkinPreviewWidget(self.current_settings(), self.language)
+        preview_group = QGroupBox(self.t("skin_preview_section"))
+        preview_layout = QVBoxLayout(preview_group)
+        preview_layout.addWidget(self.preview_widget)
+
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        set_dialog_button_texts(self.buttons, self.language)
+
+        layout = QVBoxLayout(self)
+        content_layout = QHBoxLayout()
+        settings_layout = QVBoxLayout()
+        settings_layout.addWidget(profile_group)
+        settings_layout.addWidget(basic_group)
+        settings_layout.addWidget(background_group)
+        settings_layout.addStretch(1)
+        content_layout.addLayout(settings_layout, 3)
+        content_layout.addWidget(preview_group, 2)
+        layout.addLayout(content_layout, 1)
+        layout.addWidget(self.buttons)
+
+        self.profile_combo.currentIndexChanged.connect(self.on_profile_changed)
+        self.preset_combo.currentTextChanged.connect(self.on_preset_changed)
+        self.accent_button.clicked.connect(self.choose_accent)
+        self.font_color_button.clicked.connect(self.choose_font_color)
+        self.clear_font_color_button.clicked.connect(self.clear_font_color)
+        self.background_button.clicked.connect(self.choose_background)
+        self.background_edit.textChanged.connect(lambda text: self.update_preview())
+        self.clear_background_button.clicked.connect(self.clear_background)
+        self.overlay_slider.valueChanged.connect(self.update_overlay_label)
+        self.panel_opacity_slider.valueChanged.connect(self.update_panel_opacity_label)
+        self.border_opacity_slider.valueChanged.connect(self.update_border_opacity_label)
+        self.update_accent_preview()
+        self.update_font_color_preview()
+        self.update_profile_description()
+        self.update_preview()
+
+    def t(self, key: str, **values: Any) -> str:
+        return tr_text(key, self.language, **values)
+
+    def current_settings(self) -> SkinSettings:
+        return SkinSettings(
+            preset=self.preset_combo.currentText(),
+            accent=self.accent_edit.text().strip(),
+            font_color=self.font_color_edit.text().strip(),
+            background_image=self.background_edit.text().strip(),
+            patch_file=self.active_patch_file,
+            overlay=self.overlay_slider.value(),
+            panel_opacity=self.panel_opacity_slider.value(),
+            border_opacity=self.border_opacity_slider.value(),
+            language=self.settings.language,
+            detail_panel_visible=self.settings.detail_panel_visible,
+            icon_size=self.settings.icon_size,
+        )
+
+    def profile_for_patch(self, patch_file: str) -> dict[str, str] | None:
+        normalized = patch_file.strip().lower()
+        for profile in self.skin_profiles:
+            if profile["patch_file"].strip().lower() == normalized:
+                return profile
+        return None
+
+    def update_profile_description(self) -> None:
+        patch_file = str(self.profile_combo.currentData() or "")
+        profile = self.profile_for_patch(patch_file)
+        if profile is None:
+            self.profile_description.setText(self.t("skin_profile_description_empty"))
+        else:
+            self.profile_description.setText(profile.get("concept") or profile["name"])
+
+    def on_profile_changed(self) -> None:
+        patch_file = str(self.profile_combo.currentData() or "")
+        self.active_patch_file = patch_file
+        if patch_file:
+            self.apply_profile_defaults(patch_file)
+        self.update_profile_description()
+        self.update_preview()
+
+    def apply_profile_defaults(self, patch_file: str) -> None:
+        patch = load_skin_patch(patch_file)
+        settings = patch.get("settings", {}) if isinstance(patch, dict) else {}
+        if not isinstance(settings, dict):
+            return
+
+        preset = str(settings.get("preset", "")).strip()
+        if preset in SKIN_PRESETS:
+            self.preset_combo.setCurrentText(preset)
+
+        accent = str(settings.get("accent", "")).strip()
+        if is_hex_color(accent):
+            self.accent_edit.setText(accent)
+            self.update_accent_preview()
+
+        background = str(settings.get("background_image", "")).strip()
+        if background:
+            self.background_edit.setText(background)
+
+        font_color = str(settings.get("font_color", "")).strip()
+        if is_hex_color(font_color):
+            self.font_color_edit.setText(font_color)
+            self.update_font_color_preview()
+
+        try:
+            if "overlay" in settings:
+                self.overlay_slider.setValue(max(0, min(95, int(settings["overlay"]))))
+        except (TypeError, ValueError):
+            pass
+
+        try:
+            if "panel_opacity" in settings:
+                self.panel_opacity_slider.setValue(max(0, min(100, int(settings["panel_opacity"]))))
+        except (TypeError, ValueError):
+            pass
+
+        try:
+            if "border_opacity" in settings:
+                self.border_opacity_slider.setValue(max(0, min(100, int(settings["border_opacity"]))))
+        except (TypeError, ValueError):
+            pass
+
+    def update_preview(self) -> None:
+        if hasattr(self, "preview_widget"):
+            self.preview_widget.set_settings(self.current_settings(), self.language)
+
+    def on_preset_changed(self, preset: str) -> None:
+        self.accent_edit.setText(SKIN_PRESETS[preset]["accent"])
+        self.update_accent_preview()
+        self.update_preview()
+
+    def choose_accent(self) -> None:
+        color = QColorDialog.getColor(qcolor(self.accent_edit.text()), self, self.t("choose_accent_title"))
+        if color.isValid():
+            self.accent_edit.setText(color.name())
+            self.update_accent_preview()
+
+    def choose_font_color(self) -> None:
+        base = self.font_color_edit.text().strip()
+        if not is_hex_color(base):
+            base = SKIN_PRESETS.get(self.preset_combo.currentText(), SKIN_PRESETS["Arcade Dark"])["text"]
+        color = QColorDialog.getColor(qcolor(base), self, self.t("choose_font_color_title"))
+        if color.isValid():
+            self.font_color_edit.setText(color.name())
+            self.update_font_color_preview()
+
+    def clear_font_color(self) -> None:
+        self.font_color_edit.clear()
+        self.update_font_color_preview()
+
+    def choose_background(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self.t("choose_background_title"),
+            str(Path.home()),
+            self.t("image_filter"),
+        )
+        if path:
+            self.background_edit.setText(path)
+
+    def clear_background(self) -> None:
+        self.background_edit.clear()
+        self.update_preview()
+
+    def update_overlay_label(self) -> None:
+        self.overlay_label.setText(f"{self.overlay_slider.value()}%")
+        self.update_preview()
+
+    def update_panel_opacity_label(self) -> None:
+        self.panel_opacity_label.setText(f"{self.panel_opacity_slider.value()}%")
+        self.update_preview()
+
+    def update_border_opacity_label(self) -> None:
+        self.border_opacity_label.setText(f"{self.border_opacity_slider.value()}%")
+        self.update_preview()
+
+    def update_accent_preview(self) -> None:
+        accent = self.accent_edit.text()
+        self.accent_edit.setStyleSheet(f"border-left: 18px solid {accent};")
+        self.update_preview()
+
+    def update_font_color_preview(self) -> None:
+        color = self.font_color_edit.text().strip()
+        if is_hex_color(color):
+            self.font_color_edit.setStyleSheet(f"border-left: 18px solid {color};")
+        else:
+            self.font_color_edit.setStyleSheet("")
+        self.update_preview()
+
+    def to_settings(self) -> SkinSettings:
+        return self.current_settings()
+
+
+class LoadingOverlay(QWidget):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.message = ""
+        self.angle = 0
+        self.animation_timer = QTimer(self)
+        self.animation_timer.setInterval(70)
+        self.animation_timer.timeout.connect(self.advance_spinner)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.hide()
+
+    def start(self, message: str) -> None:
+        self.message = message
+        self.angle = 0
+        if self.parentWidget() is not None:
+            self.setGeometry(self.parentWidget().rect())
+        self.show()
+        self.raise_()
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        self.animation_timer.start()
+        self.update()
+
+    def stop(self) -> None:
+        self.animation_timer.stop()
+        self.hide()
+
+    def advance_spinner(self) -> None:
+        self.angle = (self.angle + 18) % 360
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: ANN001
+        del event
+        window = self.window()
+        skin = getattr(window, "skin", SkinSettings())
+        palette = skin.palette()
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        shade = qcolor(palette.get("base", palette.get("panel", "#10141c")))
+        shade.setAlpha(170)
+        painter.fillRect(self.rect(), shade)
+
+        panel_width = max(280, min(420, self.width() - 48))
+        panel_height = 150
+        panel_rect = QRect(
+            self.rect().center().x() - panel_width // 2,
+            self.rect().center().y() - panel_height // 2,
+            panel_width,
+            panel_height,
+        )
+        panel_fill = qcolor(palette["panel"])
+        panel_fill.setAlpha(238)
+        panel_border = qcolor(palette["accent"])
+        panel_border.setAlpha(230)
+        painter.setPen(QPen(panel_border, 2))
+        painter.setBrush(panel_fill)
+        painter.drawRoundedRect(panel_rect, 10, 10)
+
+        spinner_center = QPointF(panel_rect.center().x(), panel_rect.top() + 56)
+        radius = 28
+        for index in range(12):
+            alpha = 45 + index * 16
+            color = qcolor(palette["accent"])
+            color.setAlpha(min(255, alpha))
+            pen = QPen(color, 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            angle = math.radians(self.angle + index * 30)
+            inner = QPointF(
+                spinner_center.x() + math.cos(angle) * (radius - 9),
+                spinner_center.y() + math.sin(angle) * (radius - 9),
+            )
+            outer = QPointF(
+                spinner_center.x() + math.cos(angle) * radius,
+                spinner_center.y() + math.sin(angle) * radius,
+            )
+            painter.drawLine(inner, outer)
+
+        painter.setPen(qcolor(palette["text"]))
+        painter.setFont(QFont("Malgun Gothic", 14, QFont.Weight.Bold))
+        text_rect = QRect(panel_rect.left() + 18, panel_rect.top() + 98, panel_rect.width() - 36, 32)
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, self.message)
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:  # noqa: ANN001
+        event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: ANN001
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: ANN001
+        event.accept()
+
+    def keyPressEvent(self, event) -> None:  # noqa: ANN001
+        event.accept()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.store = LauncherStore(DATA_PATH)
+        self.store.load()
+        self.skin = SkinSettings.load(SKIN_PATH)
+        self.icon_provider = QFileIconProvider()
+        self.selected_id: str | None = None
+        self.path_manually_edited = False
+        self.language_actions: dict[str, QAction] = {}
+        self.field_labels: dict[str, QLabel] = {}
+        self.browse_buttons: list[QToolButton] = []
+        self.status_title_labels: dict[str, list[QLabel]] = {key: [] for key in STATUS_DISPLAY_KEYS}
+        self.status_value_labels: dict[str, list[QLabel]] = {key: [] for key in STATUS_DISPLAY_KEYS}
+        self.expanded_min_width = 920
+        self.collapsed_min_width = 640
+        self.minimum_window_height = 600
+        self.icon_cache: dict[tuple[str, int, int], QIcon] = {}
+        self.fallback_icon_cache: dict[tuple[str, str, str, str, str], QIcon] = {}
+        self.asset_button_icon_cache: dict[tuple[str, int, int, int], tuple[QIcon, QSize]] = {}
+        self.generated_button_icon_cache: dict[tuple[str, int, tuple[tuple[str, str], ...]], tuple[QIcon, QSize]] = {}
+        self.search_text_cache: dict[str, tuple[tuple[str, str, str, str], str]] = {}
+        self.steam_import_thread: QThread | None = None
+        self.steam_import_worker: SteamImportWorker | None = None
+        self.tray_icon: QSystemTrayIcon | None = None
+        self.tray_menu: QMenu | None = None
+        self.tray_restore_action: QAction | None = None
+        self.tray_exit_action: QAction | None = None
+        self.loading_overlay: LoadingOverlay | None = None
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.setSingleShot(True)
+        self.refresh_timer.setInterval(140)
+        self.refresh_timer.timeout.connect(self.refresh_list)
+
+        self.setWindowTitle(APP_TITLE)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, False)
+        self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        self.setAcceptDrops(True)
+        apply_launcher_icon(QApplication.instance(), self)
+        self.setup_tray_icon()
+        self.resize(DEFAULT_ADVANCED_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
+        self.setMinimumSize(self.expanded_min_width, self.minimum_window_height)
+        self._build_ui()
+        self.loading_overlay = LoadingOverlay(self.centralWidget())
+        self.loading_overlay.setGeometry(self.centralWidget().rect())
+        self._connect_signals()
+        self.apply_skin()
+        self.refresh_categories()
+        self.refresh_list()
+        self.set_detail_enabled(False)
+        if not self.skin.detail_panel_visible:
+            self.resize_for_detail_panel(False)
+
+    def setup_tray_icon(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+
+        icon = launcher_icon()
+        if icon.isNull():
+            icon = self.windowIcon()
+
+        self.tray_icon = QSystemTrayIcon(icon, self)
+        self.tray_icon.setToolTip(self.t("tray_tooltip"))
+        self.tray_icon.activated.connect(self.on_tray_icon_activated)
+
+        self.tray_menu = QMenu(self)
+        self.tray_restore_action = QAction(self.t("tray_restore"), self)
+        self.tray_exit_action = QAction(self.t("tray_exit"), self)
+        self.tray_restore_action.triggered.connect(self.restore_from_tray)
+        self.tray_exit_action.triggered.connect(self.exit_from_tray)
+        self.tray_menu.addAction(self.tray_restore_action)
+        self.tray_menu.addSeparator()
+        self.tray_menu.addAction(self.tray_exit_action)
+        self.tray_icon.setContextMenu(self.tray_menu)
+
+    def hide_to_tray(self) -> None:
+        if self.tray_icon is None:
+            return
+        if not self.tray_icon.isVisible():
+            self.tray_icon.show()
+        self.hide()
+
+    def restore_from_tray(self) -> None:
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def exit_from_tray(self) -> None:
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+        QApplication.quit()
+
+    def on_tray_icon_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in {
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        }:
+            self.restore_from_tray()
+
+    def changeEvent(self, event) -> None:  # noqa: ANN001
+        super().changeEvent(event)
+        if event.type() != QEvent.Type.WindowStateChange:
+            return
+        if self.isMaximized() or self.isFullScreen():
+            self.showNormal()
+        elif self.isMinimized():
+            QTimer.singleShot(0, self.hide_to_tray)
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001
+        super().resizeEvent(event)
+        if self.loading_overlay is not None and self.centralWidget() is not None:
+            self.loading_overlay.setGeometry(self.centralWidget().rect())
+        self.apply_window_corner_mask()
+
+    def closeEvent(self, event) -> None:  # noqa: ANN001
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+        thread = self.steam_import_thread
+        if thread is not None and thread.isRunning():
+            thread.quit()
+            thread.wait(1500)
+        super().closeEvent(event)
+
+    def eventFilter(self, watched: QObject, event) -> bool:  # noqa: ANN001
+        event_type = event.type()
+        if event_type in {QEvent.Type.DragEnter, QEvent.Type.DragMove}:
+            paths = dropped_local_paths(event.mimeData())
+            if paths:
+                if hasattr(self, "list_widget"):
+                    self.list_widget.set_drag_highlight_active(True)
+                event.acceptProposedAction()
+                return True
+
+        if event_type == QEvent.Type.Drop:
+            paths = dropped_local_paths(event.mimeData())
+            if paths:
+                if hasattr(self, "list_widget"):
+                    self.list_widget.set_drag_highlight_active(False)
+                self.add_paths(paths)
+                event.acceptProposedAction()
+                return True
+
+        if event_type == QEvent.Type.DragLeave and hasattr(self, "list_widget"):
+            self.list_widget.set_drag_highlight_active(False)
+
+        return super().eventFilter(watched, event)
+
+    def dragEnterEvent(self, event) -> None:  # noqa: ANN001
+        if dropped_local_paths(event.mimeData()):
+            self.list_widget.set_drag_highlight_active(True)
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: ANN001
+        if dropped_local_paths(event.mimeData()):
+            self.list_widget.set_drag_highlight_active(True)
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: ANN001
+        self.list_widget.set_drag_highlight_active(False)
+        paths = dropped_local_paths(event.mimeData())
+        if paths:
+            self.add_paths(paths)
+            event.acceptProposedAction()
+            return
+        super().dropEvent(event)
+
+    def show_loading_overlay(self, message: str) -> None:
+        if self.loading_overlay is None:
+            return
+        self.loading_overlay.start(message)
+
+    def hide_loading_overlay(self) -> None:
+        if self.loading_overlay is not None:
+            self.loading_overlay.stop()
+
+    def apply_window_corner_mask(self) -> None:
+        ui = skin_ui_patch(self.skin)
+        radius = int_patch_value(ui, "window_corner_radius", DEFAULT_WINDOW_CORNER_RADIUS, 0, 40)
+        if radius <= 0:
+            self.clearMask()
+            return
+        size = self.size()
+        if size.width() <= 0 or size.height() <= 0:
+            return
+
+        mask = QBitmap(size)
+        mask.fill(Qt.GlobalColor.color0)
+        painter = QPainter(mask)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(Qt.GlobalColor.color1)
+        painter.drawRoundedRect(0, 0, size.width(), size.height(), radius, radius)
+        painter.end()
+        self.setMask(mask)
+
+    def _build_ui(self) -> None:
+        root = BackgroundWidget(self.skin)
+        root.setObjectName("rootWidget")
+        self.root_widget = root
+        shell_layout = QVBoxLayout(root)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
+        shell_layout.setSpacing(0)
+        self.shell_layout = shell_layout
+        self.setCentralWidget(root)
+
+        self.title_bar = self._build_title_bar()
+        shell_layout.addWidget(self.title_bar)
+
+        content_area = QWidget()
+        content_area.setObjectName("contentArea")
+        self.content_area = content_area
+        root_layout = QHBoxLayout(content_area)
+        root_layout.setContentsMargins(16, 16, 16, 16)
+        root_layout.setSpacing(14)
+        self.root_layout = root_layout
+        shell_layout.addWidget(content_area, 1)
+
+        main_panel = QFrame()
+        main_panel.setObjectName("mainPanel")
+        main_layout = QVBoxLayout(main_panel)
+        main_layout.setContentsMargins(0, 0, 0, 0)
+        main_layout.setSpacing(12)
+        self.main_layout = main_layout
+
+        body_row = QHBoxLayout()
+        body_row.setContentsMargins(0, 0, 0, 0)
+        body_row.setSpacing(10)
+        self.body_row = body_row
+
+        self.side_toolbar = QFrame()
+        self.side_toolbar.setObjectName("sideToolbar")
+        side_toolbar_layout = QVBoxLayout(self.side_toolbar)
+        side_toolbar_layout.setContentsMargins(0, 0, 0, 0)
+        side_toolbar_layout.setSpacing(8)
+        self.side_toolbar_layout = side_toolbar_layout
+
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Search name, path, or category")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setMinimumHeight(36)
+        self.search_edit.setMinimumWidth(260)
+
+        self.search_button = self._tool_button("Search", QStyle.StandardPixmap.SP_FileDialogContentsView)
+        self.search_button.setCheckable(False)
+        self.search_menu = QMenu(self.search_button)
+        self.search_widget_action = QWidgetAction(self.search_menu)
+        self.search_widget_action.setDefaultWidget(self.search_edit)
+        self.search_menu.addAction(self.search_widget_action)
+        self.search_menu.aboutToShow.connect(lambda: self.search_edit.setFocus(Qt.FocusReason.PopupFocusReason))
+
+        self.category_filter = QComboBox()
+        self.category_filter.setMinimumHeight(36)
+        self.category_filter.setMinimumWidth(160)
+        self.category_filter.setVisible(False)
+
+        self.category_button = self._tool_button("Category", QStyle.StandardPixmap.SP_FileDialogListView)
+        self.category_button.setCheckable(False)
+        self.category_menu = QMenu(self.category_button)
+
+        self.edit_button = QToolButton()
+        self.edit_button.setText("Edit")
+        self.edit_button.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogDetailedView))
+        self.edit_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.edit_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.edit_button.setMinimumHeight(36)
+
+        self.edit_menu = QMenu(self.edit_button)
+        self.add_uri_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton), "Add URI", self)
+        self.steam_status_action = QAction("Check Steam login status", self)
+        self.remove_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon), "Remove selected", self)
+        self.startup_action = QAction("Run at Windows startup", self)
+        self.startup_action.setCheckable(True)
+        self.startup_action.setChecked(is_startup_enabled())
+        self.startup_action.setEnabled(WINDOWS)
+        self.language_menu = QMenu(self.edit_button)
+        for code, label in SUPPORTED_LANGUAGES.items():
+            action = QAction(label, self)
+            action.setCheckable(True)
+            action.setChecked(self.skin.language == code)
+            action.triggered.connect(lambda checked=False, code=code: self.set_language(code))
+            self.language_actions[code] = action
+            self.language_menu.addAction(action)
+        self.edit_menu.addAction(self.add_uri_action)
+        self.edit_menu.addAction(self.steam_status_action)
+        self.edit_menu.addMenu(self.language_menu)
+        self.edit_menu.addSeparator()
+        self.edit_menu.addAction(self.remove_action)
+        self.edit_menu.addSeparator()
+        self.edit_menu.addAction(self.startup_action)
+        self.edit_button.setMenu(self.edit_menu)
+
+        self.skin_button = self._tool_button("Skin", QStyle.StandardPixmap.SP_DialogResetButton)
+        self.steam_import_button = self._tool_button("Import Steam", QStyle.StandardPixmap.SP_DriveHDIcon)
+        self.detail_toggle_button = self._tool_button("Hide details", QStyle.StandardPixmap.SP_FileDialogDetailedView)
+        self.detail_toggle_button.setCheckable(True)
+        self.detail_toggle_button.setChecked(self.skin.detail_panel_visible)
+
+        self.icon_size_decrease_button = QToolButton()
+        self.icon_size_decrease_button.setText("-")
+        self.icon_size_decrease_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.icon_size_increase_button = QToolButton()
+        self.icon_size_increase_button.setText("+")
+        self.icon_size_increase_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+
+        for button in [
+            self.search_button,
+            self.category_button,
+            self.steam_import_button,
+            self.detail_toggle_button,
+            self.skin_button,
+            self.edit_button,
+            self.icon_size_decrease_button,
+            self.icon_size_increase_button,
+        ]:
+            side_toolbar_layout.addWidget(button)
+        side_toolbar_layout.addStretch(1)
+
+        self.list_widget = AppListWidget()
+        self.list_widget.setObjectName("appList")
+        self.list_widget.setViewMode(QListWidget.ViewMode.IconMode)
+        self.list_widget.setResizeMode(QListWidget.ResizeMode.Adjust)
+        self.list_widget.setMovement(QListWidget.Movement.Static)
+        self.list_widget.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self.list_widget.setIconSize(QSize(DEFAULT_ICON_SIZE, DEFAULT_ICON_SIZE))
+        self.list_widget.setGridSize(QSize(88, 78))
+        self.list_widget.setSpacing(8)
+        self.list_widget.setUniformItemSizes(True)
+        self.list_widget.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        for drop_target in (
+            root,
+            content_area,
+            main_panel,
+            self.side_toolbar,
+            self.list_widget,
+            self.list_widget.viewport(),
+        ):
+            drop_target.setAcceptDrops(True)
+            drop_target.installEventFilter(self)
+        body_row.addWidget(self.side_toolbar)
+        body_row.addWidget(self.list_widget, 1)
+        main_layout.addLayout(body_row, 1)
+
+        self.compact_action_bar = self._build_compact_action_bar()
+        main_layout.addWidget(self.compact_action_bar)
+
+        root_layout.addWidget(main_panel, 1)
+        self.detail_panel = self._build_detail_panel()
+        root_layout.addWidget(self.detail_panel)
+
+        self.retranslate_ui(update_status=False)
+        self.apply_detail_panel_visibility(save=False, show_status=False)
+        self.statusBar().setObjectName("resizeStatusBar")
+        self.statusBar().messageChanged.connect(self.update_status_display)
+        self.statusBar().showMessage(self.t("status_ready"))
+
+    def _build_title_bar(self) -> QFrame:
+        bar = WindowTitleBar()
+        bar.setObjectName("titleBar")
+        bar.setFixedHeight(46)
+
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(18, 6, 12, 0)
+        layout.setSpacing(10)
+        self.title_bar_layout = layout
+
+        self.app_title_label = QLabel(APP_DISPLAY_TITLE)
+        self.app_title_label.setObjectName("appTitle")
+        self.app_title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        layout.addWidget(self.app_title_label)
+        layout.addStretch(1)
+
+        self.close_button = QPushButton("X")
+        self.close_button.setObjectName("windowCloseButton")
+        self.close_button.setFixedSize(36, 32)
+        self.close_button.setToolTip(self.t("close"))
+        layout.addWidget(self.close_button)
+
+        return bar
+
+    def _build_compact_action_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("compactActionBar")
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        self.compact_status_panel = self._build_status_display("compactStatusDisplay", STATUS_DISPLAY_KEYS, columns=4)
+
+        self.compact_save_button = self._button("Save", QStyle.StandardPixmap.SP_DialogSaveButton)
+        self.compact_run_button = self._button("Run", QStyle.StandardPixmap.SP_MediaPlay)
+        self.compact_remove_button = self._button("Remove", QStyle.StandardPixmap.SP_TrashIcon)
+        self.compact_location_button = self._button("Location", QStyle.StandardPixmap.SP_DirOpenIcon)
+
+        layout.addWidget(self.compact_status_panel, 1)
+        for button in [
+            self.compact_save_button,
+            self.compact_run_button,
+            self.compact_remove_button,
+            self.compact_location_button,
+        ]:
+            button.setText("")
+            button.setIconSize(QSize(20, 20))
+            layout.addWidget(button)
+        return bar
+
+    def _build_detail_panel(self) -> QFrame:
+        panel = QFrame()
+        panel.setObjectName("detailPanel")
+        panel.setFixedWidth(370)
+
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(14)
+
+        self.panel_title_label = QLabel("Selected Item")
+        self.panel_title_label.setObjectName("panelTitle")
+        layout.addWidget(self.panel_title_label)
+
+        self.name_edit = QLineEdit()
+        self.path_edit = QLineEdit()
+        self.shortcut_path_edit = QLineEdit()
+        self.arguments_edit = QLineEdit()
+        self.working_dir_edit = QLineEdit()
+        self.icon_path_edit = QLineEdit()
+        self.category_edit = QComboBox()
+        self.category_edit.setEditable(True)
+        self.favorite_check = QCheckBox("Favorite")
+        for hidden_control in [
+            self.shortcut_path_edit,
+            self.arguments_edit,
+            self.working_dir_edit,
+            self.icon_path_edit,
+            self.favorite_check,
+        ]:
+            hidden_control.setVisible(False)
+
+        layout.addLayout(self._field_with_browse("Name", self.name_edit))
+        layout.addLayout(self._field_with_browse("Target path / executable / URI", self.path_edit, self.browse_path))
+
+        self.category_label = QLabel("Category")
+        layout.addWidget(self.category_label)
+        layout.addWidget(self.category_edit)
+
+        button_grid = QGridLayout()
+        button_grid.setHorizontalSpacing(10)
+        button_grid.setVerticalSpacing(8)
+        self.save_button = self._button("Save", QStyle.StandardPixmap.SP_DialogSaveButton)
+        self.run_button = self._button("Run", QStyle.StandardPixmap.SP_MediaPlay)
+        self.remove_button = self._button("Remove", QStyle.StandardPixmap.SP_TrashIcon)
+        self.location_button = self._button("Location", QStyle.StandardPixmap.SP_DirOpenIcon)
+        button_grid.addWidget(self.save_button, 0, 0)
+        button_grid.addWidget(self.run_button, 0, 1)
+        button_grid.addWidget(self.remove_button, 1, 0)
+        button_grid.addWidget(self.location_button, 1, 1)
+        layout.addLayout(button_grid)
+
+        self.hint_label = QLabel("Double-click an icon or press Run to launch the selected item.")
+        self.hint_label.setWordWrap(True)
+        self.hint_label.setObjectName("hint")
+        layout.addWidget(self.hint_label)
+        layout.addStretch(1)
+        self.detail_status_panel = self._build_status_display("detailStatusDisplay", ("search", "icon_size"), columns=2)
+        layout.addWidget(self.detail_status_panel)
+
+        return panel
+
+    def _build_status_display(self, object_name: str, keys: tuple[str, ...], columns: int) -> QFrame:
+        panel = QFrame()
+        panel.setObjectName(object_name)
+        panel.setMinimumHeight(42)
+        layout = QGridLayout(panel)
+        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setHorizontalSpacing(6)
+        layout.setVerticalSpacing(5)
+
+        columns = max(1, columns)
+        for index, key in enumerate(keys):
+            cell = QFrame()
+            cell.setObjectName("statusDisplayCell")
+            cell_layout = QVBoxLayout(cell)
+            cell_layout.setContentsMargins(8, 2, 8, 2)
+            cell_layout.setSpacing(0)
+
+            title = QLabel()
+            title.setObjectName("statusDisplayName")
+            title.setMinimumWidth(0)
+            title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+            value = QLabel()
+            value.setObjectName("statusDisplayValue")
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setWordWrap(False)
+            value.setMinimumWidth(0)
+            value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+            cell_layout.addWidget(title)
+            cell_layout.addWidget(value)
+            row, column = divmod(index, columns)
+            layout.addWidget(cell, row, column)
+            layout.setColumnStretch(column, 1)
+            self.status_title_labels[key].append(title)
+            self.status_value_labels[key].append(value)
+
+        return panel
+
+    def _field_with_browse(
+        self,
+        label: str,
+        edit: QLineEdit,
+        browse_handler: Callable[[], None] | None = None,
+    ) -> QVBoxLayout:
+        outer = QVBoxLayout()
+        outer.setSpacing(5)
+        label_widget = QLabel(label)
+        self.field_labels[label] = label_widget
+        outer.addWidget(label_widget)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(edit, 1)
+        if browse_handler:
+            button = QToolButton()
+            button.setText("...")
+            button.setFixedSize(42, 42)
+            button.clicked.connect(browse_handler)
+            self.browse_buttons.append(button)
+            row.addWidget(button)
+        outer.addLayout(row)
+        return outer
+
+    def _tool_button(self, text: str, standard_icon: QStyle.StandardPixmap) -> QPushButton:
+        button = QPushButton(text)
+        button.setIcon(self.style().standardIcon(standard_icon))
+        button.setMinimumHeight(36)
+        return button
+
+    def _button(self, text: str, standard_icon: QStyle.StandardPixmap) -> QPushButton:
+        button = QPushButton(text)
+        button.setIcon(self.style().standardIcon(standard_icon))
+        button.setMinimumHeight(34)
+        return button
+
+    def _localized_button_asset_path(self, prefix: str, key: str) -> Path | None:
+        assets = skin_asset_patch(self.skin)
+        language = self.skin.language
+        candidates = [
+            f"{prefix}_{key}_{language}",
+            f"{prefix}_{key}",
+        ]
+        if prefix == "button_label":
+            candidates.extend(
+                [
+                    f"label_{key}_{language}",
+                    f"label_{key}",
+                    f"action_{key}_{language}",
+                    f"action_{key}",
+                ]
+            )
+        elif prefix == "button_icon":
+            candidates.extend(
+                [
+                    f"icon_{key}_{language}",
+                    f"icon_{key}",
+                ]
+            )
+        for candidate in candidates:
+            asset_path = skin_asset_path(assets.get(candidate, ""))
+            if asset_path is not None:
+                return asset_path
+        return None
+
+    def _icon_from_asset(self, path: Path, max_height: int) -> tuple[QIcon, QSize] | None:
+        try:
+            stat = path.stat()
+        except OSError:
+            return None
+        cache_key = (str(path), int(stat.st_mtime_ns), int(stat.st_size), max_height)
+        cached = self.asset_button_icon_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        pixmap = QPixmap(str(path))
+        if pixmap.isNull():
+            return None
+        width = pixmap.width()
+        height = pixmap.height()
+        if height > max_height and height > 0:
+            scale = max_height / height
+            width = max(1, int(width * scale))
+            height = max_height
+        icon = (QIcon(pixmap), QSize(width, height))
+        self.asset_button_icon_cache[cache_key] = icon
+        return icon
+
+    def _letter_badge_icon(self, letter: str, max_height: int) -> tuple[QIcon, QSize]:
+        size = max(20, max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        palette = self.skin.palette()
+        fill = qcolor(palette["selection"])
+        border = qcolor(palette["accent"])
+        text = qcolor(palette["text"])
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRect(1, 1, size - 2, size - 2)
+        painter.setBrush(fill)
+        painter.setPen(border)
+        painter.drawRoundedRect(rect, max(5, size // 4), max(5, size // 4))
+        painter.setPen(text)
+        painter.setFont(QFont("Segoe UI", max(10, int(size * 0.52)), QFont.Weight.Bold))
+        painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, letter)
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _gear_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = max(20, max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        palette = self.skin.palette()
+        gear = qcolor(palette["text"])
+        cutout = qcolor(palette["button"])
+        center = size / 2
+        outer = size * 0.43
+        inner = size * 0.31
+        points = QPolygonF()
+        for step in range(24):
+            angle = -math.pi / 2 + step * math.pi / 12
+            radius = outer if step % 3 == 1 else inner
+            points.append(QPointF(center + math.cos(angle) * radius, center + math.sin(angle) * radius))
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(gear)
+        painter.drawPolygon(points)
+        painter.setBrush(cutout)
+        painter.drawEllipse(QPointF(center, center), size * 0.13, size * 0.13)
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _search_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = max(20, max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        palette = self.skin.palette()
+        pen = qcolor(palette["text"])
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        stroke = max(2, size // 10)
+        painter.setPen(pen)
+        lens = QRect(size // 5, size // 5, size // 2, size // 2)
+        painter.drawEllipse(lens)
+        painter.drawLine(int(size * 0.63), int(size * 0.63), int(size * 0.84), int(size * 0.84))
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _category_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = max(20, max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        palette = self.skin.palette()
+        pen = qcolor(palette["text"])
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        margin = max(4, size // 5)
+        row_gap = max(5, size // 4)
+        for row in range(3):
+            y = margin + row * row_gap
+            painter.drawRoundedRect(QRect(margin, y - 2, max(4, size // 6), max(4, size // 6)), 2, 2)
+            painter.drawLine(margin + size // 4, y, size - margin, y)
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _icon_size_adjust_icon(self, sign: str, max_height: int) -> tuple[QIcon, QSize]:
+        size = max(26, max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        palette = self.skin.palette()
+        icon_fill = qcolor(palette["button"])
+        icon_border = qcolor(palette["muted"])
+        badge_fill = qcolor(palette["panel_alt"])
+        badge_fill.setAlpha(235)
+        badge_border = qcolor(palette["accent"])
+        badge_text = qcolor(palette["text"])
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        base = QRect(int(size * 0.10), int(size * 0.30), int(size * 0.62), int(size * 0.60))
+        painter.setBrush(icon_fill)
+        painter.setPen(QPen(icon_border, max(1, size // 13)))
+        painter.drawRoundedRect(base, max(3, size // 8), max(3, size // 8))
+
+        inner = base.adjusted(max(4, size // 7), max(4, size // 7), -max(4, size // 7), -max(4, size // 7))
+        painter.setPen(QPen(qcolor(palette["accent"]), max(1, size // 15)))
+        painter.drawLine(inner.left(), inner.center().y(), inner.center().x(), inner.bottom())
+        painter.drawLine(inner.center().x(), inner.bottom(), inner.right(), inner.top())
+
+        badge_size = max(16, int(size * 0.58))
+        badge = QRect(size - badge_size - 1, 1, badge_size, badge_size)
+        painter.setBrush(badge_fill)
+        painter.setPen(QPen(badge_border, max(2, size // 12)))
+        painter.drawRoundedRect(badge, max(4, badge_size // 4), max(4, badge_size // 4))
+        painter.setPen(QPen(badge_text, max(2, size // 10), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        cx = badge.center().x()
+        cy = badge.center().y()
+        arm = max(4, badge_size // 3)
+        painter.drawLine(cx - arm, cy, cx + arm, cy)
+        if sign == "+":
+            painter.drawLine(cx, cy - arm, cx, cy + arm)
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _add_grid_item_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = max(32, max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        palette = self.skin.palette()
+        fill = qcolor(palette["button"])
+        fill.setAlpha(190)
+        border = qcolor(palette["accent"])
+        border.setAlpha(230)
+        plus = qcolor(palette["text"])
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        margin = max(3, size // 12)
+        rect = QRect(margin, margin, size - margin * 2, size - margin * 2)
+        painter.setBrush(fill)
+        border_pen = QPen(border, max(2, size // 16))
+        border_pen.setStyle(Qt.PenStyle.DashLine)
+        painter.setPen(border_pen)
+        painter.drawRoundedRect(rect, max(6, size // 7), max(6, size // 7))
+
+        plus_pen = QPen(plus, max(3, size // 12), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(plus_pen)
+        center = rect.center()
+        arm = max(8, size // 4)
+        painter.drawLine(center.x() - arm, center.y(), center.x() + arm, center.y())
+        painter.drawLine(center.x(), center.y() - arm, center.x(), center.y() + arm)
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _steam_import_button_icon(self, max_height: int) -> tuple[QIcon, QSize]:
+        size = max(24, max_height)
+        pixmap = QPixmap(size, size)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        palette = self.skin.palette()
+
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        badge_rect = QRect(1, 1, int(size * 0.72), int(size * 0.72))
+        steam_pixmap = QPixmap()
+        for candidate in STEAM_BADGE_CANDIDATES:
+            steam_pixmap = QPixmap(str(candidate))
+            if not steam_pixmap.isNull():
+                break
+        if not steam_pixmap.isNull():
+            painter.drawPixmap(
+                badge_rect,
+                steam_pixmap.scaled(
+                    badge_rect.size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                ),
+            )
+        else:
+            steam_fill = qcolor("#0b5f8f")
+            steam_fill.setAlpha(245)
+            painter.setPen(QPen(qcolor(palette["text"]), max(1, size // 18)))
+            painter.setBrush(steam_fill)
+            painter.drawEllipse(badge_rect)
+
+            upper = QPointF(badge_rect.left() + badge_rect.width() * 0.68, badge_rect.top() + badge_rect.height() * 0.34)
+            lower = QPointF(badge_rect.left() + badge_rect.width() * 0.33, badge_rect.top() + badge_rect.height() * 0.66)
+            arm_pen = QPen(QColor(255, 255, 255, 245), max(2.0, size * 0.10))
+            arm_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(arm_pen)
+            painter.drawLine(lower, upper)
+            painter.setPen(QPen(QColor(255, 255, 255, 245), max(1.2, size * 0.07)))
+            painter.setBrush(steam_fill)
+            painter.drawEllipse(upper, size * 0.14, size * 0.14)
+            painter.drawEllipse(lower, size * 0.10, size * 0.10)
+
+        import_rect = QRect(int(size * 0.45), int(size * 0.45), int(size * 0.52), int(size * 0.52))
+        import_fill = qcolor(palette["panel_alt"])
+        import_fill.setAlpha(235)
+        painter.setBrush(import_fill)
+        painter.setPen(QPen(qcolor(palette["accent"]), max(2, size // 14)))
+        painter.drawRoundedRect(import_rect, max(4, size // 7), max(4, size // 7))
+
+        arrow_pen = QPen(qcolor(palette["text"]), max(2, size // 10), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(arrow_pen)
+        center_x = import_rect.center().x()
+        top_y = import_rect.top() + max(4, import_rect.height() // 5)
+        mid_y = import_rect.center().y() + max(1, import_rect.height() // 10)
+        arm = max(3, import_rect.width() // 5)
+        painter.drawLine(center_x, top_y, center_x, mid_y)
+        painter.drawLine(center_x, mid_y, center_x - arm, mid_y - arm)
+        painter.drawLine(center_x, mid_y, center_x + arm, mid_y - arm)
+        tray_y = import_rect.bottom() - max(4, import_rect.height() // 5)
+        painter.drawLine(center_x - arm, tray_y, center_x + arm, tray_y)
+        painter.end()
+        return QIcon(pixmap), QSize(size, size)
+
+    def _generated_button_icon(self, key: str, max_height: int) -> tuple[QIcon, QSize] | None:
+        palette_key = tuple(sorted(self.skin.palette().items()))
+        cache_key = (key, max_height, palette_key)
+        cached = self.generated_button_icon_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        icon: tuple[QIcon, QSize] | None = None
+        if key == "search":
+            icon = self._search_button_icon(max_height)
+        elif key == "category":
+            icon = self._category_button_icon(max_height)
+        elif key == "icon_size_decrease":
+            icon = self._icon_size_adjust_icon("-", max_height)
+        elif key == "icon_size_increase":
+            icon = self._icon_size_adjust_icon("+", max_height)
+        elif key == "mode_easy":
+            icon = self._letter_badge_icon("E", max_height)
+        elif key == "mode_advanced":
+            icon = self._letter_badge_icon("A", max_height)
+        elif key == "edit":
+            icon = self._gear_button_icon(max_height)
+        elif key == "add_grid_item":
+            icon = self._add_grid_item_icon(max_height)
+        elif key == "import_steam":
+            icon = self._steam_import_button_icon(max_height)
+
+        if icon is not None:
+            self.generated_button_icon_cache[cache_key] = icon
+        return icon
+
+    def _apply_button_visual(
+        self,
+        button: QPushButton | QToolButton,
+        key: str,
+        standard_icon: QStyle.StandardPixmap,
+        *,
+        label_image: bool,
+        icon_image: bool,
+        max_image_height: int,
+        force_icon_only: bool = False,
+    ) -> None:
+        label = self.t(key)
+        asset_path = self._localized_button_asset_path("button_label", key) if label_image else None
+        if asset_path is None and icon_image:
+            asset_path = self._localized_button_asset_path("button_icon", key)
+        asset_icon = self._icon_from_asset(asset_path, max_image_height) if asset_path is not None else None
+        if asset_icon is not None:
+            icon, icon_size = asset_icon
+            button.setIcon(icon)
+            button.setIconSize(icon_size)
+            button.setText("")
+            if isinstance(button, QToolButton):
+                button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        else:
+            generated_icon = self._generated_button_icon(key, max_image_height)
+            if generated_icon is not None:
+                icon, icon_size = generated_icon
+                button.setIcon(icon)
+                button.setIconSize(icon_size)
+            else:
+                button.setIcon(self.style().standardIcon(standard_icon))
+                button.setIconSize(QSize(20, 20))
+            button.setText("" if force_icon_only else label)
+            if isinstance(button, QToolButton):
+                button.setToolButtonStyle(
+                    Qt.ToolButtonStyle.ToolButtonIconOnly
+                    if force_icon_only
+                    else Qt.ToolButtonStyle.ToolButtonTextBesideIcon
+                )
+        button.setToolTip(label)
+        button.setStatusTip(label)
+        button.setAccessibleName(label)
+
+    def apply_detail_button_visuals(self) -> None:
+        buttons = [
+            (self.save_button, "save", QStyle.StandardPixmap.SP_DialogSaveButton),
+            (self.run_button, "run", QStyle.StandardPixmap.SP_MediaPlay),
+            (self.remove_button, "remove", QStyle.StandardPixmap.SP_TrashIcon),
+            (self.location_button, "location", QStyle.StandardPixmap.SP_DirOpenIcon),
+        ]
+        for button, key, icon in buttons:
+            self._apply_button_visual(
+                button,
+                key,
+                icon,
+                label_image=True,
+                icon_image=False,
+                max_image_height=26,
+            )
+
+    def apply_compact_button_visuals(self) -> None:
+        buttons = [
+            (self.compact_save_button, "save", QStyle.StandardPixmap.SP_DialogSaveButton),
+            (self.compact_run_button, "run", QStyle.StandardPixmap.SP_MediaPlay),
+            (self.compact_remove_button, "remove", QStyle.StandardPixmap.SP_TrashIcon),
+            (self.compact_location_button, "location", QStyle.StandardPixmap.SP_DirOpenIcon),
+        ]
+        for button, key, icon in buttons:
+            self._apply_button_visual(
+                button,
+                key,
+                icon,
+                label_image=False,
+                icon_image=True,
+                max_image_height=22,
+                force_icon_only=True,
+            )
+
+    def apply_filter_button_visuals(self) -> None:
+        buttons = [
+            (self.search_button, "search", QStyle.StandardPixmap.SP_FileDialogContentsView),
+            (self.category_button, "category", QStyle.StandardPixmap.SP_FileDialogListView),
+        ]
+        for button, key, icon in buttons:
+            self._apply_button_visual(
+                button,
+                key,
+                icon,
+                label_image=False,
+                icon_image=True,
+                max_image_height=22,
+                force_icon_only=True,
+            )
+        self.update_search_button_state()
+        self.update_category_button_state()
+
+    def apply_icon_size_button_visuals(self) -> None:
+        buttons = [
+            (self.icon_size_decrease_button, "icon_size_decrease", QStyle.StandardPixmap.SP_ArrowDown),
+            (self.icon_size_increase_button, "icon_size_increase", QStyle.StandardPixmap.SP_ArrowUp),
+        ]
+        for button, key, icon in buttons:
+            self._apply_button_visual(
+                button,
+                key,
+                icon,
+                label_image=False,
+                icon_image=True,
+                max_image_height=32,
+                force_icon_only=True,
+            )
+        self.icon_size_decrease_button.setToolTip(self.t("icon_size_decrease"))
+        self.icon_size_decrease_button.setStatusTip(self.t("icon_size_decrease"))
+        self.icon_size_decrease_button.setAccessibleName(self.t("icon_size_decrease"))
+        self.icon_size_increase_button.setToolTip(self.t("icon_size_increase"))
+        self.icon_size_increase_button.setStatusTip(self.t("icon_size_increase"))
+        self.icon_size_increase_button.setAccessibleName(self.t("icon_size_increase"))
+
+    def _connect_signals(self) -> None:
+        self.search_edit.textChanged.connect(self.schedule_refresh_list)
+        self.search_edit.textChanged.connect(lambda text: self.update_search_button_state())
+        self.search_button.clicked.connect(self.show_search_menu)
+        self.category_button.clicked.connect(self.show_category_menu)
+        self.steam_import_button.clicked.connect(self.import_steam_games)
+        self.category_filter.currentIndexChanged.connect(self.on_category_filter_changed)
+        self.path_edit.textEdited.connect(self.mark_path_manually_edited)
+        self.add_uri_action.triggered.connect(self.add_uri_dialog)
+        self.steam_status_action.triggered.connect(self.show_steam_login_status)
+        self.remove_action.triggered.connect(self.remove_selected)
+        self.startup_action.triggered.connect(self.toggle_startup)
+        self.skin_button.clicked.connect(self.open_skin_dialog)
+        self.detail_toggle_button.toggled.connect(self.toggle_detail_panel)
+        self.icon_size_decrease_button.clicked.connect(lambda: self.adjust_icon_size(-1))
+        self.icon_size_increase_button.clicked.connect(lambda: self.adjust_icon_size(1))
+        self.close_button.clicked.connect(self.show_close_options)
+        self.list_widget.currentItemChanged.connect(self.on_selection_changed)
+        self.list_widget.itemDoubleClicked.connect(self.on_list_item_double_clicked)
+        self.list_widget.customContextMenuRequested.connect(self.open_context_menu)
+
+        self.save_button.clicked.connect(self.save_selected)
+        self.run_button.clicked.connect(self.launch_selected)
+        self.remove_button.clicked.connect(self.remove_selected)
+        self.location_button.clicked.connect(self.open_location)
+        self.compact_save_button.clicked.connect(self.save_selected)
+        self.compact_run_button.clicked.connect(self.launch_selected)
+        self.compact_remove_button.clicked.connect(self.remove_selected)
+        self.compact_location_button.clicked.connect(self.open_location)
+
+    def t(self, key: str, **values: Any) -> str:
+        return tr_text(key, self.skin.language, **values)
+
+    def show_close_options(self) -> None:
+        box = QMessageBox(self)
+        box.setObjectName("closeOptionsDialog")
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(self.t("close_options_title"))
+        box.setText(self.t("close_options_message"))
+        minimize_button = box.addButton(self.t("close_minimize"), QMessageBox.ButtonRole.AcceptRole)
+        exit_button = box.addButton(self.t("close_exit"), QMessageBox.ButtonRole.DestructiveRole)
+        cancel_button = box.addButton(self.t("cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(minimize_button)
+        box.setEscapeButton(cancel_button)
+        box.exec()
+
+        clicked = box.clickedButton()
+        if clicked == minimize_button:
+            self.showMinimized()
+        elif clicked == exit_button:
+            self.close()
+
+    def update_status_display(self, message: str) -> None:
+        del message
+        self.refresh_status_display()
+
+    def status_display_values(self) -> dict[str, str]:
+        search_text = self.search_edit.text().strip()
+        category_text = self.category_filter.currentText().strip() if self.category_filter.count() else ""
+        category_data = self.category_filter.currentData() if self.category_filter.count() else "__all__"
+        selected_item = self.store.get(self.selected_id)
+        icon_size = nearest_icon_size(self.skin.icon_size)
+        icon_index = self.icon_size_index()
+        if category_data in ("", None, "__all__"):
+            category_status = category_text or self.t("filter_all")
+        else:
+            category_status = category_text or self.t("filter_all")
+
+        if icon_index == 0:
+            icon_status = self.t("status_icon_min", size=icon_size)
+        elif icon_index == len(ICON_SIZE_STEPS) - 1:
+            icon_status = self.t("status_icon_max", size=icon_size)
+        else:
+            icon_status = self.t("status_icon_current", size=icon_size)
+
+        return {
+            "search": search_text or self.t("status_value_none"),
+            "category": category_status,
+            "selected": selected_item.name if selected_item is not None else self.t("status_value_selected_none"),
+            "icon_size": icon_status,
+        }
+
+    def refresh_status_display(self) -> None:
+        titles = {
+            "search": self.t("status_title_search"),
+            "category": self.t("status_title_category"),
+            "selected": self.t("status_title_selected"),
+            "icon_size": self.t("status_title_icon_size"),
+        }
+        values = self.status_display_values()
+        for key in STATUS_DISPLAY_KEYS:
+            title = titles[key]
+            value = values[key]
+            tooltip = f"{title}: {value}"
+            for title_label in self.status_title_labels[key]:
+                title_label.setText(title)
+                title_label.setToolTip(tooltip)
+                title_label.setAccessibleName(title)
+            for value_label in self.status_value_labels[key]:
+                value_label.setText(value)
+                value_label.setToolTip(tooltip)
+                value_label.setAccessibleName(tooltip)
+
+    def show_search_menu(self) -> None:
+        self.search_menu.popup(self.search_button.mapToGlobal(QPoint(self.search_button.width() + 6, 0)))
+        self.search_edit.setFocus(Qt.FocusReason.PopupFocusReason)
+        self.search_edit.selectAll()
+
+    def show_category_menu(self) -> None:
+        self.rebuild_category_menu()
+        self.category_menu.popup(self.category_button.mapToGlobal(QPoint(self.category_button.width() + 6, 0)))
+
+    def on_category_filter_changed(self) -> None:
+        self.update_category_button_state()
+        self.refresh_list()
+
+    def update_search_button_state(self) -> None:
+        label = self.t("search")
+        current = self.search_edit.text().strip()
+        tooltip = f"{label}: {current}" if current else label
+        self.search_button.setToolTip(tooltip)
+        self.search_button.setStatusTip(tooltip)
+        self.search_button.setAccessibleName(label)
+        self.refresh_status_display()
+
+    def update_category_button_state(self) -> None:
+        data = self.category_filter.currentData()
+        label = self.t("category")
+        current = self.category_filter.currentText() or self.t("filter_all")
+        tooltip = f"{label}: {current}"
+        self.category_button.setToolTip(tooltip)
+        self.category_button.setStatusTip(tooltip)
+        self.category_button.setAccessibleName(label)
+        self.refresh_status_display()
+
+    def set_category_filter(self, data: str) -> None:
+        index = self.category_filter.findData(data)
+        if index < 0:
+            index = 0
+        self.category_filter.setCurrentIndex(index)
+        self.update_category_button_state()
+
+    def rebuild_category_menu(self) -> None:
+        self.category_menu.clear()
+        current_data = self.category_filter.currentData()
+        for index in range(self.category_filter.count()):
+            text = self.category_filter.itemText(index)
+            data = self.category_filter.itemData(index)
+            action = QAction(text, self)
+            action.setCheckable(True)
+            action.setChecked(data == current_data)
+            action.triggered.connect(lambda checked=False, data=data: self.set_category_filter(data))
+            self.category_menu.addAction(action)
+
+    def mark_path_manually_edited(self) -> None:
+        self.path_manually_edited = True
+
+    def retranslate_ui(self, update_status: bool = True) -> None:
+        self.setWindowTitle(APP_TITLE)
+        self.app_title_label.setText(APP_DISPLAY_TITLE)
+        self.close_button.setToolTip(self.t("close"))
+        self.close_button.setStatusTip(self.t("close"))
+        self.close_button.setAccessibleName(self.t("close"))
+        if self.tray_icon is not None:
+            self.tray_icon.setToolTip(self.t("tray_tooltip"))
+        if self.tray_restore_action is not None:
+            self.tray_restore_action.setText(self.t("tray_restore"))
+        if self.tray_exit_action is not None:
+            self.tray_exit_action.setText(self.t("tray_exit"))
+        self.search_edit.setPlaceholderText(self.t("search_placeholder"))
+        self.apply_filter_button_visuals()
+        self.apply_icon_size_button_visuals()
+        self.edit_button.setText(self.t("edit"))
+        self.skin_button.setText(self.t("skin"))
+        self.apply_detail_panel_visibility(save=False, show_status=False)
+        icon_size_tooltips = [
+            (self.icon_size_decrease_button, "icon_size_decrease"),
+            (self.icon_size_increase_button, "icon_size_increase"),
+        ]
+        for button, key in icon_size_tooltips:
+            label = self.t(key)
+            button.setToolTip(label)
+            button.setStatusTip(label)
+            button.setAccessibleName(label)
+
+        self.add_uri_action.setText(self.t("add_uri"))
+        self.steam_status_action.setText(self.t("steam_status"))
+        self.remove_action.setText(self.t("remove_selected"))
+        self.startup_action.setText(self.t("startup"))
+        self.language_menu.setTitle(self.t("language"))
+        for code, action in self.language_actions.items():
+            action.setText(SUPPORTED_LANGUAGES[code])
+            action.setChecked(self.skin.language == code)
+
+        self.panel_title_label.setText(self.t("selected_item"))
+        field_map = {
+            "Name": "name",
+            "Target path / executable / URI": "target_path",
+            "Shortcut path (.lnk)": "shortcut_path",
+            "Arguments": "arguments",
+            "Working folder": "working_folder",
+            "Icon source": "icon_source",
+        }
+        for label, key in field_map.items():
+            if label in self.field_labels:
+                self.field_labels[label].setText(self.t(key))
+        self.category_label.setText(self.t("category"))
+        self.favorite_check.setText(self.t("favorite"))
+        self.save_button.setText(self.t("save"))
+        self.run_button.setText(self.t("run"))
+        self.remove_button.setText(self.t("remove"))
+        self.location_button.setText(self.t("location"))
+        compact_tooltips = [
+            (self.compact_save_button, "save"),
+            (self.compact_run_button, "run"),
+            (self.compact_remove_button, "remove"),
+            (self.compact_location_button, "location"),
+        ]
+        for button, key in compact_tooltips:
+            label = self.t(key)
+            button.setText("")
+            button.setToolTip(label)
+            button.setStatusTip(label)
+            button.setAccessibleName(label)
+        self.hint_label.setText(self.t("hint"))
+        self.apply_detail_button_visuals()
+        self.apply_compact_button_visuals()
+        self.update_remove_controls(self.store.get(self.selected_id))
+        self.refresh_status_display()
+
+        if update_status:
+            self.statusBar().showMessage(self.t("status_ready"))
+
+    def update_toolbar_mode_style(self, detail_visible: bool) -> None:
+        icon_size = max(self.skin_button.minimumHeight(), self.edit_button.minimumHeight(), 40)
+        toolbar_buttons = [
+            (self.detail_toggle_button, "mode_advanced" if detail_visible else "mode_easy", QStyle.StandardPixmap.SP_FileDialogDetailedView),
+            (self.steam_import_button, "import_steam", QStyle.StandardPixmap.SP_DriveHDIcon),
+            (self.skin_button, "skin", QStyle.StandardPixmap.SP_DialogResetButton),
+            (self.edit_button, "edit", QStyle.StandardPixmap.SP_FileDialogDetailedView),
+        ]
+        for button, key, icon in toolbar_buttons:
+            button.setMinimumWidth(icon_size)
+            button.setMaximumWidth(icon_size)
+            self._apply_button_visual(
+                button,
+                key,
+                icon,
+                label_image=False,
+                icon_image=True,
+                max_image_height=22,
+                force_icon_only=True,
+            )
+
+    def detail_panel_delta_width(self, skin: SkinSettings | None = None) -> int:
+        skin = skin or self.skin
+        ui = skin_ui_patch(skin)
+        detail_width = int_patch_value(ui, "detail_panel_width", 370, 280, 520)
+        panel_spacing = int_patch_value(ui, "panel_spacing", 14, 0, 48)
+        return detail_width + panel_spacing
+
+    def fixed_size_skin_active(self, skin: SkinSettings | None = None) -> bool:
+        skin = skin or self.skin
+        return background_image_path(skin.background_image) is not None or skin_patch_requires_fixed_window(skin.patch_file)
+
+    def fixed_window_size_for_detail_state(self, visible: bool | None = None, skin: SkinSettings | None = None) -> QSize:
+        skin = skin or self.skin
+        ui = skin_ui_patch(skin)
+        detail_visible = skin.detail_panel_visible if visible is None else visible
+        advanced_width = int_patch_value(ui, "advanced_window_width", DEFAULT_ADVANCED_WINDOW_WIDTH, 800, 1800)
+        default_easy_width = max(self.collapsed_min_width, advanced_width - self.detail_panel_delta_width(skin))
+        easy_width = int_patch_value(ui, "easy_window_width", default_easy_width, 560, advanced_width)
+        height = int_patch_value(ui, "window_height", DEFAULT_WINDOW_HEIGHT, self.minimum_window_height, 1200)
+        return QSize(advanced_width if detail_visible else easy_width, height)
+
+    def should_confirm_fixed_size_skin(self, candidate: SkinSettings) -> bool:
+        if not self.fixed_size_skin_active(candidate):
+            return False
+        if not self.fixed_size_skin_active(self.skin):
+            return True
+        return (
+            candidate.background_image.strip() != self.skin.background_image.strip()
+            or candidate.patch_file.strip() != self.skin.patch_file.strip()
+        )
+
+    def confirm_fixed_size_skin(self, candidate: SkinSettings) -> bool:
+        advanced_size = self.fixed_window_size_for_detail_state(True, candidate)
+        easy_size = self.fixed_window_size_for_detail_state(False, candidate)
+        message = self.t(
+            "fixed_skin_warning_message",
+            advanced_width=advanced_size.width(),
+            easy_width=easy_size.width(),
+            height=advanced_size.height(),
+        )
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(self.t("fixed_skin_warning_title"))
+        box.setText(message)
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        yes_button = box.button(QMessageBox.StandardButton.Yes)
+        no_button = box.button(QMessageBox.StandardButton.No)
+        if yes_button is not None:
+            yes_button.setText(self.t("yes"))
+        if no_button is not None:
+            no_button.setText(self.t("no"))
+        return box.exec() == QMessageBox.StandardButton.Yes
+
+    def apply_window_resize_policy(self) -> None:
+        if self.fixed_size_skin_active():
+            size = self.fixed_window_size_for_detail_state()
+            self.statusBar().setSizeGripEnabled(False)
+            self.setMinimumSize(size)
+            self.setMaximumSize(size)
+            if self.size() != size:
+                self.resize(size)
+            return
+
+        self.statusBar().setSizeGripEnabled(True)
+        self.setMaximumSize(16777215, 16777215)
+        if self.skin.detail_panel_visible:
+            min_width = self.expanded_min_width
+        else:
+            min_width = max(self.collapsed_min_width, self.expanded_min_width - self.detail_panel_delta_width())
+        self.setMinimumSize(min_width, self.minimum_window_height)
+
+    def update_window_minimum_for_detail_state(self) -> None:
+        self.apply_window_resize_policy()
+
+    def resize_for_detail_panel(self, visible: bool, base_width: int | None = None) -> None:
+        self.update_window_minimum_for_detail_state()
+        if self.fixed_size_skin_active():
+            return
+        if self.isMaximized() or self.isFullScreen():
+            return
+
+        delta = self.detail_panel_delta_width()
+        width = self.width() if base_width is None else base_width
+        target_width = width + delta if visible else width - delta
+        target_width = max(self.minimumWidth(), target_width)
+        screen = self.screen()
+        if screen is not None:
+            target_width = min(target_width, screen.availableGeometry().width())
+        self.resize(target_width, self.height())
+
+    def apply_detail_panel_visibility(
+        self,
+        save: bool = False,
+        show_status: bool = False,
+        resize_window: bool = False,
+    ) -> None:
+        visible = bool(self.skin.detail_panel_visible)
+        base_width = self.width()
+        self.detail_panel.setVisible(visible)
+        self.compact_action_bar.setVisible(not visible)
+        self.detail_toggle_button.blockSignals(True)
+        self.detail_toggle_button.setChecked(visible)
+        self.detail_toggle_button.setText(self.t("mode_advanced") if visible else self.t("mode_easy"))
+        self.detail_toggle_button.blockSignals(False)
+        self.update_toolbar_mode_style(visible)
+        if resize_window:
+            self.resize_for_detail_panel(visible, base_width)
+        else:
+            self.update_window_minimum_for_detail_state()
+        self.root_widget.update()
+        if save:
+            self.skin.save(SKIN_PATH)
+        if show_status:
+            key = "status_detail_panel_shown" if visible else "status_detail_panel_hidden"
+            self.statusBar().showMessage(self.t(key))
+
+    def toggle_detail_panel(self, checked: bool) -> None:
+        self.skin.detail_panel_visible = bool(checked)
+        self.apply_detail_panel_visibility(save=True, show_status=True, resize_window=True)
+
+    def set_language(self, language: str) -> None:
+        if language not in SUPPORTED_LANGUAGES:
+            return
+        if self.skin.language == language:
+            self.retranslate_ui(update_status=False)
+            return
+        self.skin.language = language
+        self.skin.save(SKIN_PATH)
+        self.retranslate_ui(update_status=False)
+        self.refresh_categories()
+        self.refresh_list()
+        self.statusBar().showMessage(self.t("status_language", language_name=SUPPORTED_LANGUAGES[language]))
+
+    def icon_size_index(self) -> int:
+        icon_size = nearest_icon_size(self.skin.icon_size)
+        try:
+            return ICON_SIZE_STEPS.index(icon_size)
+        except ValueError:
+            return ICON_SIZE_STEPS.index(DEFAULT_ICON_SIZE)
+
+    def icon_grid_size_for_current_skin(self, icon_size: int) -> QSize:
+        ui = skin_ui_patch(self.skin)
+        base_width = int_patch_value(ui, "icon_grid_width", 88, 64, 180)
+        base_height = int_patch_value(ui, "icon_grid_height", 78, 64, 180)
+        padding_width = max(24, base_width - DEFAULT_ICON_SIZE)
+        padding_height = max(22, base_height - DEFAULT_ICON_SIZE)
+        return QSize(icon_size + padding_width, icon_size + padding_height)
+
+    def apply_icon_size(self, update_items: bool = False, save: bool = False, show_status: bool = False) -> None:
+        icon_size = nearest_icon_size(self.skin.icon_size)
+        self.skin.icon_size = icon_size
+        grid_size = self.icon_grid_size_for_current_skin(icon_size)
+        self.list_widget.setIconSize(QSize(icon_size, icon_size))
+        self.list_widget.setGridSize(grid_size)
+
+        index = self.icon_size_index()
+        self.icon_size_decrease_button.setEnabled(index > 0)
+        self.icon_size_increase_button.setEnabled(index < len(ICON_SIZE_STEPS) - 1)
+
+        if update_items:
+            self.refresh_list()
+        if save:
+            self.skin.save(SKIN_PATH)
+        if show_status:
+            self.statusBar().showMessage(self.t("status_icon_size", size=icon_size))
+        else:
+            self.refresh_status_display()
+
+    def adjust_icon_size(self, direction: int) -> None:
+        current_index = self.icon_size_index()
+        next_index = max(0, min(len(ICON_SIZE_STEPS) - 1, current_index + direction))
+        if next_index == current_index:
+            self.apply_icon_size()
+            return
+        self.skin.icon_size = ICON_SIZE_STEPS[next_index]
+        self.apply_icon_size(update_items=True, save=True, show_status=True)
+
+    def open_skin_dialog(self) -> None:
+        dialog = SkinDialog(self.skin, self.skin.language, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            candidate = dialog.to_settings()
+            if self.should_confirm_fixed_size_skin(candidate) and not self.confirm_fixed_size_skin(candidate):
+                return
+            self.skin = candidate
+            self.skin.save(SKIN_PATH)
+            self.apply_skin()
+            self.refresh_list()
+            self.retranslate_ui(update_status=False)
+            self.statusBar().showMessage(self.t("status_skin_saved"))
+
+    def apply_skin(self) -> None:
+        app = QApplication.instance()
+        if app is not None:
+            apply_style(app, self.skin)
+        self.clear_visual_caches()
+        self.root_widget.set_skin(self.skin)
+        self.apply_skin_patch_ui()
+
+    def apply_skin_patch_ui(self) -> None:
+        ui = skin_ui_patch(self.skin)
+        detail_width = int_patch_value(ui, "detail_panel_width", 370, 280, 520)
+        root_margin = int_patch_value(ui, "root_margin", 16, 0, 64)
+        panel_spacing = int_patch_value(ui, "panel_spacing", 14, 0, 48)
+        main_spacing = int_patch_value(ui, "main_panel_spacing", 12, 0, 32)
+        button_height = int_patch_value(ui, "button_min_height", 40, 28, 60)
+        toolbar_height = int_patch_value(ui, "toolbar_button_min_height", 38, 30, 60)
+        detail_field_height = int_patch_value(ui, "detail_field_min_height", 42, 32, 66)
+        title_bar_height = int_patch_value(ui, "title_bar_height", 46, 38, 76)
+
+        self.title_bar.setFixedHeight(title_bar_height)
+        self.title_bar_layout.setContentsMargins(root_margin, 6, root_margin, 0)
+        self.root_widget.set_content_top_offset(title_bar_height)
+        self.root_layout.setContentsMargins(root_margin, root_margin, root_margin, root_margin)
+        self.root_layout.setSpacing(panel_spacing)
+        self.main_layout.setSpacing(main_spacing)
+        self.body_row.setSpacing(main_spacing)
+        self.side_toolbar_layout.setSpacing(max(6, min(12, main_spacing)))
+        self.detail_panel.setFixedWidth(detail_width)
+        self.apply_icon_size()
+        self.apply_window_corner_mask()
+        for control in [
+            self.name_edit,
+            self.path_edit,
+            self.category_edit,
+        ]:
+            control.setMinimumHeight(detail_field_height)
+        for button in self.browse_buttons:
+            button.setFixedSize(QSize(max(42, detail_field_height), detail_field_height))
+        detail_action_buttons = [
+            self.save_button,
+            self.run_button,
+            self.remove_button,
+            self.location_button,
+        ]
+        compact_action_buttons = [
+            self.compact_save_button,
+            self.compact_run_button,
+            self.compact_remove_button,
+            self.compact_location_button,
+        ]
+        for button in detail_action_buttons:
+            button.setMinimumHeight(button_height)
+        compact_size = max(button_height + 10, 56)
+        for button in compact_action_buttons:
+            button.setFixedSize(QSize(compact_size, compact_size))
+        self.compact_status_panel.setMinimumHeight(compact_size)
+        self.compact_status_panel.setMaximumHeight(compact_size)
+        self.detail_status_panel.setMinimumHeight(max(52, button_height + 12))
+        self.detail_status_panel.setMaximumHeight(max(62, button_height + 18))
+        toolbar_button_size = max(38, min(48, toolbar_height + 4))
+        self.side_toolbar.setFixedWidth(toolbar_button_size)
+        for button in [
+            self.search_button,
+            self.category_button,
+            self.steam_import_button,
+            self.detail_toggle_button,
+            self.skin_button,
+            self.edit_button,
+            self.icon_size_decrease_button,
+            self.icon_size_increase_button,
+        ]:
+            button.setFixedSize(QSize(toolbar_button_size, toolbar_button_size))
+        close_size = max(32, min(48, toolbar_height))
+        self.close_button.setFixedSize(QSize(close_size, close_size))
+        self.update_toolbar_mode_style(bool(self.skin.detail_panel_visible))
+        self.search_edit.setMinimumHeight(toolbar_height)
+        self.category_filter.setMinimumHeight(toolbar_height)
+        self.apply_filter_button_visuals()
+        self.apply_icon_size_button_visuals()
+        self.update_window_minimum_for_detail_state()
+        self.apply_detail_button_visuals()
+        self.apply_compact_button_visuals()
+        self.update_remove_controls(self.store.get(self.selected_id))
+
+    def toggle_startup(self, checked: bool) -> None:
+        try:
+            set_startup_enabled(checked)
+            self.startup_action.setChecked(is_startup_enabled())
+            state = self.t("state_enabled") if checked else self.t("state_disabled")
+            self.statusBar().showMessage(self.t("status_startup", state=state))
+        except Exception as exc:
+            self.startup_action.setChecked(is_startup_enabled())
+            QMessageBox.warning(
+                self,
+                self.t("startup_error_title"),
+                self.t("startup_error_message", error=exc),
+            )
+
+    def schedule_refresh_list(self) -> None:
+        self.refresh_timer.start()
+
+    def prune_item_caches(self) -> None:
+        item_ids = {item.id for item in self.store.items}
+        stale_ids = [item_id for item_id in self.search_text_cache if item_id not in item_ids]
+        for item_id in stale_ids:
+            self.search_text_cache.pop(item_id, None)
+
+    def cached_item_search_text(self, item: LauncherItem) -> str:
+        fingerprint = (item.name, item.path, item.shortcut_path, item.category)
+        cached = self.search_text_cache.get(item.id)
+        if cached is not None and cached[0] == fingerprint:
+            return cached[1]
+
+        search_text = " ".join(fingerprint).lower()
+        self.search_text_cache[item.id] = (fingerprint, search_text)
+        return search_text
+
+    def clear_visual_caches(self) -> None:
+        self.fallback_icon_cache.clear()
+        self.generated_button_icon_cache.clear()
+
+    def add_grid_item_icon(self) -> QIcon:
+        icon_size = max(32, self.list_widget.iconSize().height())
+        generated = self._generated_button_icon("add_grid_item", icon_size)
+        if generated is None:
+            return self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogNewFolder)
+        return generated[0]
+
+    def create_add_list_item(self) -> QListWidgetItem:
+        list_item = QListWidgetItem(self.add_grid_item_icon(), "")
+        list_item.setData(Qt.ItemDataRole.UserRole, None)
+        list_item.setData(ADD_ACTION_ROLE, True)
+        list_item.setData(FAVORITE_ROLE, False)
+        list_item.setData(STEAM_ROLE, False)
+        list_item.setData(Qt.ItemDataRole.AccessibleTextRole, self.t("add_program"))
+        list_item.setSizeHint(self.list_widget.gridSize())
+        list_item.setToolTip(self.t("add_program"))
+        list_item.setStatusTip(self.t("add_program"))
+        list_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        return list_item
+
+    def refresh_categories(self) -> None:
+        current_filter_data = self.category_filter.currentData()
+        current_filter_text = self.category_filter.currentText()
+        current_edit = self.category_edit.currentText()
+        categories = self.store.categories()
+
+        self.category_filter.blockSignals(True)
+        self.category_filter.clear()
+        self.category_filter.addItem(self.t("filter_all"), "__all__")
+        self.category_filter.addItem(self.t("filter_favorites"), "__favorites__")
+        for category in categories:
+            self.category_filter.addItem(category, category)
+        index = self.category_filter.findData(current_filter_data)
+        if index < 0:
+            index = self.category_filter.findText(current_filter_text)
+        self.category_filter.setCurrentIndex(index if index >= 0 else 0)
+        self.category_filter.blockSignals(False)
+        self.rebuild_category_menu()
+        self.update_category_button_state()
+
+        self.category_edit.clear()
+        self.category_edit.addItems(categories)
+        if current_edit:
+            self.category_edit.setCurrentText(current_edit)
+
+    def refresh_list(self) -> None:
+        if self.refresh_timer.isActive():
+            self.refresh_timer.stop()
+
+        query = self.search_edit.text().strip().lower()
+        category = self.category_filter.currentData()
+        selected_id = self.selected_id
+
+        self.prune_item_caches()
+        self.list_widget.clear()
+        self.list_widget.addItem(self.create_add_list_item())
+        filtered = []
+        for item in self.store.items:
+            haystack = self.cached_item_search_text(item)
+            if query and query not in haystack:
+                continue
+            if category == "__favorites__" and not item.favorite:
+                continue
+            if category not in ("", None, "__all__", "__favorites__") and item.category != category:
+                continue
+            filtered.append(item)
+
+        filtered.sort(key=lambda item: (not item.favorite, item.category.lower(), item.name.lower()))
+        icon_cell_size = self.list_widget.gridSize()
+        for item in filtered:
+            list_item = QListWidgetItem(self.icon_for_item(item), "")
+            list_item.setData(Qt.ItemDataRole.UserRole, item.id)
+            list_item.setData(FAVORITE_ROLE, item.favorite)
+            list_item.setData(STEAM_ROLE, is_steam_item(item))
+            list_item.setData(Qt.ItemDataRole.AccessibleTextRole, item.name)
+            list_item.setSizeHint(icon_cell_size)
+            tooltip_parts = [item.name, item.category, item.path]
+            if item.favorite:
+                tooltip_parts.insert(1, self.t("favorite"))
+            tooltip_parts.append(self.t("favorite_badge_hint"))
+            list_item.setToolTip("\n".join(part for part in tooltip_parts if part))
+            list_item.setStatusTip(self.t("favorite_badge_hint"))
+            self.list_widget.addItem(list_item)
+            if item.id == selected_id:
+                list_item.setSelected(True)
+                self.list_widget.setCurrentItem(list_item)
+
+        self.list_widget.setToolTip("")
+
+        if selected_id and not self.store.get(selected_id):
+            self.selected_id = None
+            self.clear_detail()
+
+        self.statusBar().showMessage(self.t("status_showing", shown=len(filtered), total=len(self.store.items)))
+        self.refresh_status_display()
+
+    def icon_for_item(self, item: LauncherItem) -> QIcon:
+        for candidate in [item.icon_path, item.shortcut_path, item.path]:
+            candidate = normalize_icon_location(candidate)
+            if not candidate or not Path(candidate).exists():
+                continue
+
+            candidate_path = Path(candidate)
+            try:
+                stat = candidate_path.stat()
+            except OSError:
+                continue
+
+            cache_key = (str(candidate_path), int(stat.st_mtime_ns), int(stat.st_size))
+            icon = self.icon_cache.get(cache_key)
+            if icon is None:
+                if candidate_path.suffix.lower() in {".ico", ".png", ".jpg", ".jpeg", ".bmp", ".webp"}:
+                    icon = QIcon(candidate)
+                else:
+                    icon = self.icon_provider.icon(QFileInfo(candidate))
+                if not icon.isNull():
+                    self.icon_cache[cache_key] = icon
+            if not icon.isNull():
+                return icon
+
+        return self.fallback_icon(item.name)
+
+    def fallback_icon(self, name: str) -> QIcon:
+        palette = self.skin.palette()
+        ui = skin_ui_patch(self.skin)
+        icon_bg = str(ui.get("fallback_icon_bg") or palette["button"])
+        icon_border = str(ui.get("fallback_icon_border") or palette["accent"])
+        icon_text = str(ui.get("fallback_icon_text") or palette["text"])
+        icon_style = str(ui.get("fallback_icon_style") or "classic").lower()
+        letter = (name.strip()[:1] or "?").upper()
+        cache_key = (letter, icon_bg, icon_border, icon_text, icon_style)
+        cached = self.fallback_icon_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        pixmap = QPixmap(48, 48)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setBrush(qcolor(icon_bg))
+        painter.setPen(qcolor(icon_border))
+        painter.drawRoundedRect(2, 2, 44, 44, 8, 8)
+        if icon_style == "rune":
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawLine(24, 7, 39, 24)
+            painter.drawLine(39, 24, 24, 41)
+            painter.drawLine(24, 41, 9, 24)
+            painter.drawLine(9, 24, 24, 7)
+        elif icon_style == "mecha":
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawLine(9, 12, 39, 12)
+            painter.drawLine(39, 12, 39, 36)
+            painter.drawLine(39, 36, 9, 36)
+            painter.drawLine(9, 36, 9, 12)
+            painter.drawLine(12, 9, 22, 9)
+            painter.drawLine(26, 39, 36, 39)
+            painter.drawLine(7, 24, 13, 24)
+            painter.drawLine(35, 24, 41, 24)
+        painter.setPen(qcolor(icon_text))
+        painter.setFont(QFont("Segoe UI", 16, QFont.Weight.Bold))
+        painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, letter)
+        painter.end()
+        icon = QIcon(pixmap)
+        self.fallback_icon_cache[cache_key] = icon
+        return icon
+
+    def on_selection_changed(self, current: QListWidgetItem | None, previous: QListWidgetItem | None) -> None:
+        del previous
+        if current is not None and current.data(ADD_ACTION_ROLE):
+            self.refresh_status_display()
+            return
+
+        if current is None:
+            self.selected_id = None
+            self.clear_detail()
+            self.set_detail_enabled(False)
+            self.path_manually_edited = False
+            self.refresh_status_display()
+            return
+
+        self.selected_id = current.data(Qt.ItemDataRole.UserRole)
+        item = self.store.get(self.selected_id)
+        if not item:
+            self.clear_detail()
+            self.set_detail_enabled(False)
+            self.path_manually_edited = False
+            self.refresh_status_display()
+            return
+
+        self.name_edit.setText(item.name)
+        self.path_edit.setText(item.path)
+        self.shortcut_path_edit.setText(item.shortcut_path)
+        self.arguments_edit.setText(item.arguments)
+        self.working_dir_edit.setText(item.working_dir)
+        self.icon_path_edit.setText(item.icon_path)
+        self.category_edit.setCurrentText(item.category)
+        self.favorite_check.setChecked(item.favorite)
+        self.path_manually_edited = False
+        self.set_detail_enabled(True)
+        self.update_location_controls(item)
+        self.statusBar().showMessage(self.t("status_selected", name=item.name))
+
+    def on_list_item_double_clicked(self, list_item: QListWidgetItem) -> None:
+        if list_item.data(ADD_ACTION_ROLE):
+            return
+        self.launch_selected()
+
+    def clear_detail(self) -> None:
+        for edit in [
+            self.name_edit,
+            self.path_edit,
+            self.shortcut_path_edit,
+            self.arguments_edit,
+            self.working_dir_edit,
+            self.icon_path_edit,
+        ]:
+            edit.clear()
+        self.category_edit.setCurrentText("General")
+        self.favorite_check.setChecked(False)
+        self.path_manually_edited = False
+
+    def set_detail_enabled(self, enabled: bool) -> None:
+        controls = [
+            self.name_edit,
+            self.path_edit,
+            self.shortcut_path_edit,
+            self.arguments_edit,
+            self.working_dir_edit,
+            self.icon_path_edit,
+            self.category_edit,
+            self.favorite_check,
+            self.save_button,
+            self.run_button,
+            self.remove_button,
+            self.location_button,
+            self.compact_save_button,
+            self.compact_run_button,
+            self.compact_remove_button,
+            self.compact_location_button,
+        ]
+        for control in controls:
+            control.setEnabled(enabled)
+        self.update_remove_controls(self.store.get(self.selected_id) if enabled else None)
+        if not enabled:
+            self.update_location_controls(None)
+
+    def can_remove_item(self, item: LauncherItem | None) -> bool:
+        return item is not None and not item.favorite
+
+    def update_remove_controls(self, item: LauncherItem | None) -> None:
+        enabled = self.can_remove_item(item)
+        if item is not None and item.favorite:
+            tooltip = self.t("remove_favorite_disabled")
+        else:
+            tooltip = self.t("remove")
+
+        for button in [self.remove_button, self.compact_remove_button]:
+            button.setEnabled(enabled)
+            button.setToolTip(tooltip)
+            button.setStatusTip(tooltip)
+            button.setAccessibleName(tooltip)
+        self.remove_action.setEnabled(enabled)
+        self.remove_action.setToolTip(tooltip)
+        self.remove_action.setStatusTip(tooltip)
+
+    def can_open_item_location(self, item: LauncherItem | None) -> bool:
+        if item is None:
+            return False
+        target = (item.shortcut_path or item.path).strip()
+        if not target or is_uri(target):
+            return False
+        return Path(target).exists()
+
+    def update_location_controls(self, item: LauncherItem | None) -> None:
+        enabled = self.can_open_item_location(item)
+        self.location_button.setEnabled(enabled)
+        self.compact_location_button.setEnabled(enabled)
+
+    def add_files_dialog(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            self.t("choose_programs_title"),
+            str(Path.home() / "Desktop"),
+            self.t("program_filter"),
+        )
+        self.add_paths(paths)
+
+    def add_paths(self, paths: list[str]) -> None:
+        added = []
+        for path in paths:
+            if not path:
+                continue
+            item = item_from_path(path)
+            self.store.items.append(item)
+            added.append(item)
+
+        if not added:
+            return
+
+        self.store.save()
+        self.refresh_categories()
+        self.refresh_list()
+        self.select_item(added[-1].id)
+        self.statusBar().showMessage(self.t("status_added_count", count=len(added)))
+
+    def add_uri_dialog(self) -> None:
+        dialog = UriDialog(self.store.categories(), self.skin.language, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            item = dialog.to_item()
+            self.store.items.append(item)
+            self.store.save()
+            self.refresh_categories()
+            self.refresh_list()
+            self.select_item(item.id)
+            self.statusBar().showMessage(self.t("status_added", name=item.name))
+
+    def import_steam_games(self) -> None:
+        if self.steam_import_thread is not None and self.steam_import_thread.isRunning():
+            QMessageBox.information(
+                self,
+                self.t("steam_import_title"),
+                self.t("steam_import_busy_message"),
+            )
+            return
+
+        thread = QThread(self)
+        worker = SteamImportWorker()
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self.on_steam_games_loaded)
+        worker.failed.connect(self.on_steam_import_failed)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self.on_steam_import_thread_finished)
+        self.steam_import_thread = thread
+        self.steam_import_worker = worker
+        self.steam_import_button.setEnabled(False)
+        self.statusBar().showMessage(self.t("status_steam_import_scanning"))
+        self.show_loading_overlay(self.t("steam_import_loading"))
+        thread.start()
+
+    def on_steam_import_thread_finished(self) -> None:
+        self.steam_import_button.setEnabled(True)
+        self.hide_loading_overlay()
+        self.steam_import_thread = None
+        self.steam_import_worker = None
+
+    def on_steam_import_failed(self, error: str) -> None:
+        QMessageBox.warning(
+            self,
+            self.t("steam_import_title"),
+            self.t("steam_import_error_message", error=error),
+        )
+        self.statusBar().showMessage(self.t("status_ready"))
+
+    def on_steam_games_loaded(self, games: object) -> None:
+        if not isinstance(games, list):
+            games = []
+        self.apply_steam_games(games)
+
+    def apply_steam_games(self, games: list[dict[str, str]]) -> None:
+        if not games:
+            QMessageBox.information(
+                self,
+                self.t("steam_import_title"),
+                self.t("steam_none_message"),
+            )
+            self.statusBar().showMessage(self.t("status_ready"))
+            return
+
+        existing_by_path = {item.path.strip().lower(): item for item in self.store.items}
+        added_items: list[LauncherItem] = []
+        updated_items: list[LauncherItem] = []
+        for game in games:
+            uri = game["uri"]
+            existing = existing_by_path.get(uri.lower())
+            if existing:
+                if game["icon_path"] and not existing.icon_path.strip():
+                    existing.icon_path = game["icon_path"]
+                    if game["install_path"] and not existing.working_dir.strip():
+                        existing.working_dir = game["install_path"]
+                    updated_items.append(existing)
+                continue
+            item = LauncherItem(
+                name=game["name"],
+                path=uri,
+                working_dir=game["install_path"],
+                icon_path=game["icon_path"],
+                category="Steam",
+            )
+            self.store.items.append(item)
+            added_items.append(item)
+            existing_by_path[uri.lower()] = item
+
+        if not added_items and not updated_items:
+            QMessageBox.information(
+                self,
+                self.t("steam_import_title"),
+                self.t("steam_all_existing_message", count=len(games)),
+            )
+            return
+
+        self.store.save()
+        self.refresh_categories()
+        self.refresh_list()
+        if added_items:
+            self.select_item(added_items[-1].id)
+        elif updated_items:
+            self.select_item(updated_items[-1].id)
+
+        if added_items and updated_items:
+            message = self.t("steam_added_icons_updated_message", added=len(added_items), updated=len(updated_items))
+        elif updated_items:
+            message = self.t("steam_icons_updated_message", count=len(updated_items))
+        else:
+            message = self.t("steam_added_message", count=len(added_items))
+        QMessageBox.information(
+            self,
+            self.t("steam_import_title"),
+            message,
+        )
+        self.statusBar().showMessage(message)
+
+    def show_steam_login_status(self) -> None:
+        status = steam_login_status()
+        installed = self.t("yes") if status["installed"] else self.t("no")
+        running = self.t("yes") if status["running"] else self.t("no")
+        likely_login = self.t("yes") if status["likely_login_available"] else self.t("no_or_unknown")
+        roots = "\n".join(f"- {root}" for root in status["roots"]) or f"- {self.t('not_found_value')}"
+        recent_user = status["recent_user"]
+
+        if recent_user:
+            name = recent_user["persona"] or recent_user["account"] or recent_user["steam_id"]
+            auto_login = self.t("yes") if recent_user["allow_auto_login"] == "1" else self.t("no_or_unknown")
+            user_line = f"{name}\n{self.t('steam_auto_login', value=auto_login)}"
+        else:
+            user_line = self.t("steam_no_user")
+
+        QMessageBox.information(
+            self,
+            self.t("steam_login_status_title"),
+            self.t(
+                "steam_login_status_message",
+                installed=installed,
+                running=running,
+                likely_login=likely_login,
+                user_line=user_line,
+                roots=roots,
+            ),
+        )
+
+    def select_item(self, item_id: str) -> bool:
+        for index in range(self.list_widget.count()):
+            list_item = self.list_widget.item(index)
+            if list_item.data(Qt.ItemDataRole.UserRole) == item_id:
+                self.list_widget.setCurrentItem(list_item)
+                self.list_widget.scrollToItem(list_item)
+                return True
+        return False
+
+    def save_selected(self) -> None:
+        item = self.store.get(self.selected_id)
+        if not item:
+            return
+
+        name = self.name_edit.text().strip()
+        path = self.path_edit.text().strip()
+        if not name or not path:
+            QMessageBox.information(self, self.t("missing_value_title"), self.t("missing_save_message"))
+            return
+
+        old_path = item.path.strip()
+        old_shortcut = item.shortcut_path.strip()
+        old_icon = normalize_icon_location(item.icon_path.strip())
+        path_changed_by_user = self.path_manually_edited and path != old_path
+        if path_changed_by_user:
+            self.shortcut_path_edit.clear()
+            self.arguments_edit.clear()
+            if not is_uri(path) and Path(path).exists():
+                path_obj = Path(path)
+                self.working_dir_edit.setText(str(path_obj.parent))
+                current_icon = normalize_icon_location(self.icon_path_edit.text().strip())
+                old_icon_sources = {
+                    normalize_icon_location(old_path),
+                    normalize_icon_location(old_shortcut),
+                    old_icon,
+                    "",
+                }
+                if current_icon in old_icon_sources:
+                    self.icon_path_edit.setText(path)
+
+        item.name = name
+        item.path = path
+        item.shortcut_path = self.shortcut_path_edit.text().strip()
+        item.arguments = self.arguments_edit.text().strip()
+        item.working_dir = self.working_dir_edit.text().strip()
+        item.icon_path = self.icon_path_edit.text().strip()
+        item.category = self.category_edit.currentText().strip() or "General"
+        item.favorite = self.favorite_check.isChecked()
+
+        self.store.save()
+        self.refresh_categories()
+        self.refresh_list()
+        self.select_item(item.id)
+        self.path_manually_edited = False
+        self.statusBar().showMessage(self.t("status_saved", name=item.name))
+
+    def launch_selected(self) -> None:
+        item = self.store.get(self.selected_id)
+        if item:
+            self.launch_item(item)
+
+    def launch_item(self, item: LauncherItem) -> None:
+        shortcut_path = item.shortcut_path.strip()
+        path = shortcut_path or item.path.strip()
+        arguments = "" if shortcut_path else item.arguments.strip()
+        if not path:
+            return
+        if not is_uri(path) and not Path(path).exists():
+            QMessageBox.warning(self, self.t("not_found_title"), self.t("not_found_message", path=path))
+            return
+
+        if is_steam_uri(path) and steam_login_needs_attention():
+            QMessageBox.information(
+                self,
+                self.t("steam_login_required_title"),
+                self.t("steam_login_required_message"),
+            )
+
+        working_dir = item.working_dir.strip()
+        if working_dir and not Path(working_dir).exists():
+            working_dir = ""
+
+        try:
+            shell_execute(path, arguments, working_dir)
+            self.statusBar().showMessage(self.t("status_launched", name=item.name))
+        except Exception as exc:
+            QMessageBox.critical(self, self.t("launch_error_title"), self.t("launch_error_message", error=exc))
+
+    def remove_selected(self) -> None:
+        item = self.store.get(self.selected_id)
+        if not item:
+            return
+        if item.favorite:
+            self.statusBar().showMessage(self.t("status_remove_favorite_locked", name=item.name))
+            self.update_remove_controls(item)
+            return
+        answer = QMessageBox.question(self, self.t("remove_title"), self.t("remove_message", name=item.name))
+        if answer == QMessageBox.StandardButton.Yes:
+            self.store.remove(item.id)
+            self.store.save()
+            self.selected_id = None
+            self.refresh_categories()
+            self.refresh_list()
+            self.clear_detail()
+            self.set_detail_enabled(False)
+
+    def open_location(self) -> None:
+        item = self.store.get(self.selected_id)
+        if not self.can_open_item_location(item):
+            return
+        assert item is not None
+        path = Path(item.shortcut_path or item.path)
+        if not path.exists():
+            return
+        if WINDOWS and path.is_file():
+            subprocess.Popen(["explorer.exe", f'/select,"{path}"'])
+        else:
+            folder = path.parent if path.is_file() else path
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def browse_path(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self.t("choose_file_title"),
+            str(Path.home()),
+            self.t("program_filter"),
+        )
+        if path:
+            if path.lower().endswith(".lnk"):
+                self.shortcut_path_edit.setText(path)
+                info = shortcut_info(path)
+                if info.get("TargetPath"):
+                    self.path_edit.setText(info["TargetPath"])
+                else:
+                    self.path_edit.setText(path)
+                if info.get("Arguments") and not self.arguments_edit.text().strip():
+                    self.arguments_edit.setText(info["Arguments"])
+                if info.get("WorkingDirectory") and not self.working_dir_edit.text().strip():
+                    self.working_dir_edit.setText(info["WorkingDirectory"])
+                icon_path = normalize_icon_location(info.get("IconLocation", ""))
+                if icon_path and not self.icon_path_edit.text().strip():
+                    self.icon_path_edit.setText(icon_path)
+                elif not self.icon_path_edit.text().strip():
+                    self.icon_path_edit.setText(path)
+                return
+
+            self.path_edit.setText(path)
+            if not self.working_dir_edit.text().strip():
+                self.working_dir_edit.setText(str(Path(path).parent))
+            if not self.icon_path_edit.text().strip():
+                self.icon_path_edit.setText(path)
+        self.path_manually_edited = False
+
+    def browse_shortcut(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self.t("choose_shortcut_title"),
+            str(Path.home() / "Desktop"),
+            self.t("shortcut_filter"),
+        )
+        if not path:
+            return
+
+        self.shortcut_path_edit.setText(path)
+        info = shortcut_info(path)
+        if info.get("TargetPath") and not self.path_edit.text().strip():
+            self.path_edit.setText(info["TargetPath"])
+        if info.get("Arguments") and not self.arguments_edit.text().strip():
+            self.arguments_edit.setText(info["Arguments"])
+        if info.get("WorkingDirectory") and not self.working_dir_edit.text().strip():
+            self.working_dir_edit.setText(info["WorkingDirectory"])
+        icon_path = normalize_icon_location(info.get("IconLocation", ""))
+        if icon_path and not self.icon_path_edit.text().strip():
+            self.icon_path_edit.setText(icon_path)
+        self.path_manually_edited = False
+
+    def browse_working_dir(self) -> None:
+        path = QFileDialog.getExistingDirectory(
+            self,
+            self.t("choose_working_folder_title"),
+            self.working_dir_edit.text() or str(Path.home()),
+        )
+        if path:
+            self.working_dir_edit.setText(path)
+
+    def browse_icon(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            self.t("choose_icon_title"),
+            str(Path.home()),
+            self.t("icon_filter"),
+        )
+        if path:
+            self.icon_path_edit.setText(path)
+
+    def open_context_menu(self, point: QPoint) -> None:
+        list_item = self.list_widget.itemAt(point)
+        if not list_item:
+            return
+        if list_item.data(ADD_ACTION_ROLE):
+            menu = QMenu(self)
+            add_action = QAction(
+                self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogNewFolder),
+                self.t("add_program"),
+                self,
+            )
+            add_action.triggered.connect(self.add_files_dialog)
+            menu.addAction(add_action)
+            menu.exec(self.list_widget.mapToGlobal(point))
+            return
+        self.list_widget.setCurrentItem(list_item)
+
+        menu = QMenu(self)
+        run_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay), self.t("run"), self)
+        location_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon), self.t("open_location"), self)
+        remove_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon), self.t("remove"), self)
+        item = self.store.get(self.selected_id)
+        location_action.setEnabled(self.can_open_item_location(item))
+        remove_action.setEnabled(self.can_remove_item(item))
+        if item is not None and item.favorite:
+            remove_action.setToolTip(self.t("remove_favorite_disabled"))
+            remove_action.setStatusTip(self.t("remove_favorite_disabled"))
+
+        run_action.triggered.connect(self.launch_selected)
+        location_action.triggered.connect(self.open_location)
+        remove_action.triggered.connect(self.remove_selected)
+
+        menu.addAction(run_action)
+        menu.addAction(location_action)
+        menu.addSeparator()
+        menu.addAction(remove_action)
+        menu.exec(self.list_widget.mapToGlobal(point))
+
+    def toggle_item_favorite(self, item_id: str | None) -> None:
+        item = self.store.get(item_id)
+        if not item:
+            return
+        item.favorite = not item.favorite
+        self.favorite_check.setChecked(item.favorite)
+        self.store.save()
+        self.refresh_categories()
+        self.refresh_list()
+        if not self.select_item(item.id):
+            self.selected_id = None
+            self.clear_detail()
+            self.set_detail_enabled(False)
+        else:
+            self.update_remove_controls(item)
+        self.refresh_status_display()
+        status_key = "status_favorite_added" if item.favorite else "status_favorite_removed"
+        self.statusBar().showMessage(self.t(status_key, name=item.name))
+
+
+def rgba(value: str, alpha: int) -> str:
+    color = qcolor(value)
+    return f"rgba({color.red()}, {color.green()}, {color.blue()}, {alpha})"
+
+
+def border_image_rule(value: str, border: int) -> str:
+    path = skin_asset_path(value)
+    if path is None:
+        return ""
+    asset = path.as_posix()
+    border = max(0, border)
+    return f'border-image: url("{asset}") {border} {border} {border} {border} stretch stretch;'
+
+
+def apply_style(app: QApplication, skin: SkinSettings | None = None) -> None:
+    skin = skin or SkinSettings()
+    palette = skin.palette()
+    ui = skin_ui_patch(skin)
+    assets = skin_asset_patch(skin)
+    panel_radius = int_patch_value(ui, "panel_radius", 8, 0, 24)
+    control_radius = int_patch_value(ui, "control_radius", 6, 0, 18)
+    button_radius = int_patch_value(ui, "button_radius", 6, 0, 18)
+    list_radius = int_patch_value(ui, "list_radius", 8, 0, 24)
+    list_item_radius = int_patch_value(ui, "list_item_radius", 8, 0, 24)
+    panel_border_width = int_patch_value(ui, "panel_border_width", 1, 0, 4)
+    control_border_width = int_patch_value(ui, "control_border_width", 1, 0, 4)
+    button_border_width = int_patch_value(ui, "button_border_width", 1, 0, 4)
+    selection_border_width = int_patch_value(ui, "selection_border_width", 1, 0, 4)
+    input_image_slice = int_patch_value(ui, "input_image_slice", 10, 0, 36)
+    button_image_slice = int_patch_value(ui, "button_image_slice", 12, 0, 36)
+    selection_image_slice = int_patch_value(ui, "selection_image_slice", 10, 0, 36)
+    scrollbar_width = int_patch_value(ui, "scrollbar_width", 12, 8, 22)
+    scrollbar_margin = int_patch_value(ui, "scrollbar_margin", 3, 0, 8)
+    scrollbar_radius = int_patch_value(ui, "scrollbar_radius", max(4, scrollbar_width // 2), 0, 16)
+    scrollbar_handle_radius = int_patch_value(ui, "scrollbar_handle_radius", max(4, (scrollbar_width - 2) // 2), 0, 16)
+    scrollbar_min_length = int_patch_value(ui, "scrollbar_min_length", 34, 20, 90)
+    base_font_size = int_patch_value(ui, "base_font_size", 13, 10, 18)
+    detail_title_font_size = int_patch_value(ui, "detail_title_font_size", 20, 15, 28)
+    label_font_size = int_patch_value(ui, "label_font_size", 13, 10, 18)
+    control_font_size = int_patch_value(ui, "control_font_size", 13, 10, 18)
+    button_font_size = int_patch_value(ui, "button_font_size", 13, 10, 18)
+    hint_font_size = int_patch_value(ui, "hint_font_size", 13, 10, 18)
+    has_image = background_image_path(skin.background_image) is not None
+    opacity = max(0, min(100, int(skin.panel_opacity)))
+    border_opacity = max(0, min(100, int(getattr(skin, "border_opacity", 100))))
+    panel_alpha = int(255 * (opacity / 100))
+    if has_image:
+        detail_alpha = alpha_patch_value(ui, "detail_panel_alpha", panel_alpha)
+        list_alpha = alpha_patch_value(ui, "list_panel_alpha", max(0, panel_alpha - 34))
+        input_alpha = alpha_patch_value(ui, "input_alpha", min(255, max(42, panel_alpha + 24)))
+        button_alpha = alpha_patch_value(ui, "button_alpha", min(255, max(44, panel_alpha + 20)))
+        button_hover_alpha = alpha_patch_value(ui, "button_hover_alpha", min(255, max(72, panel_alpha + 38)))
+        disabled_alpha = alpha_patch_value(ui, "disabled_alpha", max(24, panel_alpha - 45))
+        status_alpha = alpha_patch_value(ui, "status_alpha", max(0, panel_alpha - 35))
+        selection_alpha = alpha_patch_value(ui, "selection_alpha", min(255, max(96, panel_alpha + 46)))
+        border_alpha = alpha_patch_value(ui, "border_alpha", 210)
+    else:
+        detail_alpha = list_alpha = input_alpha = button_alpha = button_hover_alpha = 255
+        disabled_alpha = 150
+        status_alpha = 255
+        selection_alpha = 255
+        border_alpha = 255
+
+    border_alpha = int(border_alpha * (border_opacity / 100))
+    detail_bg = rgba(palette["panel"], detail_alpha)
+    input_bg = rgba(palette["panel_alt"], input_alpha)
+    list_bg = rgba(palette["base"], list_alpha)
+    button_bg = rgba(palette["button"], button_alpha)
+    button_hover = rgba(palette["button_hover"], button_hover_alpha)
+    disabled_bg = rgba(palette["panel"], disabled_alpha)
+    status_bg = rgba(palette["base"], status_alpha)
+    status_cell_bg = rgba(palette["panel"], min(255, max(58, status_alpha + 24)))
+    selection_bg = rgba(palette["selection"], selection_alpha)
+    border_color = rgba(palette["border"], border_alpha)
+    disabled_border = rgba(palette["border"], min(140, border_alpha))
+    selection_border = rgba(
+        palette["selection_border"],
+        min(255, max(int(selection_alpha * (border_opacity / 100)), border_alpha)),
+    )
+    focus_border = rgba(palette["focus"], border_alpha)
+    accent_border = rgba(palette["accent"], border_alpha)
+    scrollbar_bg = rgba(palette["panel_alt"], min(180, max(40, list_alpha)))
+    scrollbar_handle = rgba(palette["accent"], min(240, max(150, selection_alpha)))
+    scrollbar_handle_hover = rgba(palette["selection_border"], min(255, max(190, selection_alpha)))
+    scrollbar_border = rgba(palette["border"], min(180, border_alpha))
+    scrollbar_handle_border = rgba(palette["border"], min(230, border_alpha))
+    input_image = border_image_rule(assets.get("input", ""), input_image_slice)
+    input_focus_image = border_image_rule(assets.get("input_focus", ""), input_image_slice)
+    button_image = border_image_rule(assets.get("button", ""), button_image_slice)
+    button_hover_image = border_image_rule(assets.get("button_hover", ""), button_image_slice)
+    button_pressed_image = border_image_rule(assets.get("button_pressed", ""), button_image_slice)
+    list_selection_image = border_image_rule(assets.get("list_selection", ""), selection_image_slice)
+
+    if input_image:
+        input_style = f"""
+            background: transparent;
+            border: {input_image_slice}px solid transparent;
+            {input_image}
+            padding: 4px 10px;
+        """
+        input_focus_style = f"""
+            border-color: transparent;
+            {input_focus_image or input_image}
+        """
+        disabled_input_style = f"""
+            background: transparent;
+            border-color: transparent;
+            {input_image}
+        """
+    else:
+        input_style = f"""
+            background: {input_bg};
+            border: {control_border_width}px solid {border_color};
+            border-radius: {control_radius}px;
+            padding: 7px 9px;
+        """
+        input_focus_style = f"border-color: {focus_border};"
+        disabled_input_style = f"""
+            background: {disabled_bg};
+            border-color: {disabled_border};
+        """
+
+    if button_image:
+        button_style = f"""
+            background: transparent;
+            border: {button_image_slice}px solid transparent;
+            {button_image}
+            padding: 3px 10px;
+        """
+        button_hover_style = f"""
+            background: transparent;
+            border-color: transparent;
+            {button_hover_image or button_image}
+        """
+        button_pressed_style = f"""
+            background: transparent;
+            border-color: transparent;
+            {button_pressed_image or button_hover_image or button_image}
+        """
+        disabled_button_style = f"""
+            background: transparent;
+            border-color: transparent;
+            {button_image}
+        """
+    else:
+        button_style = f"""
+            background: {button_bg};
+            border: {button_border_width}px solid {border_color};
+            border-radius: {button_radius}px;
+            padding: 7px 10px;
+        """
+        button_hover_style = f"""
+            background: {button_hover};
+            border-color: {accent_border};
+        """
+        button_pressed_style = f"background: {palette['selection']};"
+        disabled_button_style = f"""
+            background: {disabled_bg};
+            border-color: {disabled_border};
+        """
+
+    if list_selection_image:
+        list_selection_style = f"""
+            background: transparent;
+            border: {selection_image_slice}px solid transparent;
+            {list_selection_image}
+        """
+    else:
+        list_selection_style = f"""
+            background: {selection_bg};
+            border: {selection_border_width}px solid {selection_border};
+        """
+
+    app.setStyle("Fusion")
+    app.setStyleSheet(
+        f"""
+        QMainWindow {{
+            background: {palette["base"]};
+            color: {palette["text"]};
+        }}
+        QWidget {{
+            font-family: "Malgun Gothic";
+            font-size: {base_font_size}px;
+        }}
+        QWidget#rootWidget {{
+            background: transparent;
+        }}
+        QWidget#contentArea {{
+            background: transparent;
+        }}
+        QDialog#skinDialog {{
+            background: {palette["panel"]};
+            color: {palette["text"]};
+        }}
+        QDialog#skinDialog QGroupBox {{
+            color: {palette["text"]};
+            font-weight: 700;
+            border: {panel_border_width}px solid {border_color};
+            border-radius: {panel_radius}px;
+            margin-top: 12px;
+            padding: 12px 10px 10px 10px;
+            background: {rgba(palette["panel_alt"], max(70, min(210, detail_alpha)))};
+        }}
+        QDialog#skinDialog QGroupBox::title {{
+            subcontrol-origin: margin;
+            subcontrol-position: top left;
+            left: 10px;
+            padding: 0 6px;
+            color: {palette["text"]};
+        }}
+        QLabel#skinNotice {{
+            color: {palette["muted"]};
+            font-size: {max(10, hint_font_size - 1)}px;
+        }}
+        QMessageBox {{
+            background: {palette["panel"]};
+            color: {palette["text"]};
+        }}
+        QMessageBox QLabel {{
+            background: transparent;
+            color: {palette["text"]};
+        }}
+        QFrame#titleBar {{
+            background: transparent;
+            border: none;
+        }}
+        QLabel#appTitle {{
+            color: {palette["text"]};
+            font-size: 18px;
+            font-weight: 800;
+            padding-left: 2px;
+        }}
+        QFrame#mainPanel {{
+            background: transparent;
+        }}
+        QFrame#compactActionBar {{
+            background: transparent;
+            border: none;
+        }}
+        QFrame#sideToolbar {{
+            background: transparent;
+            border: none;
+        }}
+        QFrame#compactStatusDisplay, QFrame#detailStatusDisplay {{
+            background: {status_bg};
+            border: {panel_border_width}px solid {border_color};
+            border-radius: {control_radius}px;
+        }}
+        QFrame#statusDisplayCell {{
+            background: {status_cell_bg};
+            border: {control_border_width}px solid {disabled_border};
+            border-radius: {max(3, control_radius - 2)}px;
+        }}
+        QLabel#statusDisplayName {{
+            color: {palette["muted"]};
+            font-size: {max(10, hint_font_size - 2)}px;
+            font-weight: 700;
+            padding: 0;
+        }}
+        QLabel#statusDisplayValue {{
+            color: {palette["text"]};
+            font-size: {hint_font_size}px;
+            padding: 0;
+        }}
+        QFrame#detailPanel {{
+            background: {detail_bg};
+            border: {panel_border_width}px solid {border_color};
+            border-radius: {panel_radius}px;
+        }}
+        QLabel {{
+            color: {palette["muted"]};
+            font-size: {label_font_size}px;
+        }}
+        QLabel#panelTitle {{
+            color: {palette["text"]};
+            font-size: {detail_title_font_size}px;
+            font-weight: 700;
+            padding-bottom: 10px;
+        }}
+        QLabel#hint {{
+            color: {palette["muted"]};
+            font-size: {hint_font_size}px;
+            padding-top: 10px;
+        }}
+        QLineEdit, QComboBox {{
+            color: {palette["text"]};
+            font-size: {control_font_size}px;
+            selection-background-color: {palette["selection"]};
+            {input_style}
+        }}
+        QLineEdit:focus, QComboBox:focus {{
+            {input_focus_style}
+        }}
+        QComboBox QAbstractItemView {{
+            background: {input_bg};
+            color: {palette["text"]};
+            border: {control_border_width}px solid {border_color};
+            selection-background-color: {selection_bg};
+            selection-color: {palette["text"]};
+            outline: 0;
+        }}
+        QComboBox QAbstractItemView::item {{
+            min-height: 26px;
+            padding: 6px 10px;
+        }}
+        QComboBox QAbstractItemView::item:selected {{
+            background: {selection_bg};
+            color: {palette["text"]};
+        }}
+        QPushButton, QToolButton {{
+            color: {palette["text"]};
+            font-size: {button_font_size}px;
+            {button_style}
+        }}
+        QPushButton:hover, QToolButton:hover {{
+            {button_hover_style}
+        }}
+        QPushButton:pressed, QToolButton:pressed {{
+            {button_pressed_style}
+        }}
+        QPushButton:checked, QToolButton:checked {{
+            background: {selection_bg};
+            border-color: {accent_border};
+        }}
+        QPushButton:disabled, QToolButton:disabled {{
+            color: {rgba(palette["muted"], 150)};
+            {disabled_button_style}
+        }}
+        QPushButton#windowCloseButton {{
+            border-image: none;
+            background: transparent;
+            border: 1px solid transparent;
+            border-radius: {button_radius}px;
+            color: {palette["muted"]};
+            font-weight: 800;
+            padding: 0;
+        }}
+        QPushButton#windowCloseButton:hover {{
+            border-image: none;
+            background: rgba(190, 50, 68, 0.88);
+            border-color: rgba(255, 115, 130, 0.95);
+            color: white;
+        }}
+        QPushButton#windowCloseButton:pressed {{
+            border-image: none;
+            background: rgba(150, 34, 48, 0.95);
+        }}
+        QLineEdit:disabled, QComboBox:disabled {{
+            color: {rgba(palette["muted"], 150)};
+            {disabled_input_style}
+        }}
+        QCheckBox:disabled {{
+            color: {rgba(palette["muted"], 150)};
+        }}
+        QCheckBox {{
+            color: {palette["text"]};
+        }}
+        QListWidget#appList {{
+            background: {list_bg};
+            border: {panel_border_width}px solid {border_color};
+            border-radius: {list_radius}px;
+            padding: 10px;
+            outline: none;
+        }}
+        QListWidget#appList::item {{
+            color: {palette["text"]};
+            border-radius: {list_item_radius}px;
+            padding: 8px;
+        }}
+        QListWidget#appList::item:selected {{
+            {list_selection_style}
+        }}
+        QListWidget#appList::item:hover {{
+            background: {button_hover};
+        }}
+        QScrollBar:vertical {{
+            background: {scrollbar_bg};
+            border: 1px solid {scrollbar_border};
+            border-radius: {scrollbar_radius}px;
+            margin: 8px {scrollbar_margin}px 8px {scrollbar_margin}px;
+            width: {scrollbar_width}px;
+        }}
+        QScrollBar::handle:vertical {{
+            background: {scrollbar_handle};
+            border: 1px solid {scrollbar_handle_border};
+            border-radius: {scrollbar_handle_radius}px;
+            min-height: {scrollbar_min_length}px;
+        }}
+        QScrollBar::handle:vertical:hover {{
+            background: {scrollbar_handle_hover};
+        }}
+        QScrollBar::add-line:vertical,
+        QScrollBar::sub-line:vertical {{
+            background: transparent;
+            border: none;
+            height: 0px;
+        }}
+        QScrollBar::add-page:vertical,
+        QScrollBar::sub-page:vertical {{
+            background: transparent;
+        }}
+        QScrollBar:horizontal {{
+            background: {scrollbar_bg};
+            border: 1px solid {scrollbar_border};
+            border-radius: {scrollbar_radius}px;
+            height: {scrollbar_width}px;
+            margin: {scrollbar_margin}px 8px {scrollbar_margin}px 8px;
+        }}
+        QScrollBar::handle:horizontal {{
+            background: {scrollbar_handle};
+            border: 1px solid {scrollbar_handle_border};
+            border-radius: {scrollbar_handle_radius}px;
+            min-width: {scrollbar_min_length}px;
+        }}
+        QScrollBar::handle:horizontal:hover {{
+            background: {scrollbar_handle_hover};
+        }}
+        QScrollBar::add-line:horizontal,
+        QScrollBar::sub-line:horizontal {{
+            background: transparent;
+            border: none;
+            width: 0px;
+        }}
+        QScrollBar::add-page:horizontal,
+        QScrollBar::sub-page:horizontal {{
+            background: transparent;
+        }}
+        QStatusBar {{
+            background: {status_bg};
+            color: {palette["muted"]};
+        }}
+        QStatusBar#resizeStatusBar {{
+            background: transparent;
+            color: transparent;
+            border: none;
+            min-height: 10px;
+            max-height: 12px;
+        }}
+        QStatusBar#resizeStatusBar QLabel {{
+            color: transparent;
+        }}
+        QMenu {{
+            background: {palette["panel"]};
+            color: {palette["text"]};
+            border: 1px solid {palette["border"]};
+        }}
+        QMenu::item:selected {{
+            background: {palette["selection"]};
+        }}
+        """
+    )
+
+
+def main() -> int:
+    configure_windows_app_id()
+    app = QApplication(sys.argv)
+    apply_launcher_icon(app)
+    apply_style(app)
+    window = MainWindow()
+    apply_launcher_icon(app, window)
+    window.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
