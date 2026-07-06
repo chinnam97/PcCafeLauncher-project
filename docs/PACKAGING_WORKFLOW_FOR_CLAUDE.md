@@ -106,7 +106,6 @@
 - `outputs\PySidePcCafeLauncher\launcher_apps.json`
 - `outputs\PySidePcCafeLauncher\launcher_skin.json`
 - `outputs\PySidePcCafeLauncher\skins`
-- 바탕화면의 시연용 바로가기
 - `work\installed_update_backups`
 - 임시 레지스트리 백업, 개인 테스트 파일
 

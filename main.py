@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import csv
+import hashlib
 import json
 import math
 import os
@@ -35,6 +36,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import QAction, QBitmap, QColor, QDesktopServices, QFont, QIcon, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -78,6 +80,9 @@ except ImportError:
 
 APP_TITLE = "PC Cafe Launcher"
 APP_DISPLAY_TITLE = "PcCafeLauncher"
+SINGLE_INSTANCE_SERVER_NAME = "pc-cafe-launcher-single-instance"
+SINGLE_INSTANCE_ACTIVATE_TOKEN = b"activate"
+SINGLE_INSTANCE_ACTIVATE_MESSAGE = SINGLE_INSTANCE_ACTIVATE_TOKEN + b"\n"
 FROZEN = bool(getattr(sys, "frozen", False))
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
@@ -140,6 +145,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tray_restore": "Open launcher",
         "tray_exit": "Exit",
         "tray_tooltip": "PC Cafe Launcher is running in the background.",
+        "duplicate_instance_title": "Already running",
+        "duplicate_instance_message": "PC Cafe Launcher is already running.",
         "mode_easy": "Easy",
         "mode_advanced": "Advanced",
         "icon_only_mode": "Icon-only mode",
@@ -332,6 +339,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "tray_restore": "런처 열기",
         "tray_exit": "종료",
         "tray_tooltip": "PC Cafe Launcher가 백그라운드에서 실행 중입니다.",
+        "duplicate_instance_title": "이미 실행 중",
+        "duplicate_instance_message": "이미 런처를 실행중입니다.",
         "mode_easy": "쉬움",
         "mode_advanced": "고급",
         "icon_only_mode": "아이콘 전용 모드",
@@ -1043,6 +1052,103 @@ def apply_launcher_icon(app: QApplication | None, window: QWidget | None = None)
     app.setWindowIcon(icon)
     if window is not None:
         window.setWindowIcon(icon)
+
+
+def single_instance_server_name() -> str:
+    user = os.environ.get("USERNAME") or os.environ.get("USER") or "default"
+    material = f"{APP_DISPLAY_TITLE}|{APP_DIR}|{user}".encode("utf-8", errors="ignore")
+    suffix = hashlib.sha1(material).hexdigest()[:16]
+    return f"{SINGLE_INSTANCE_SERVER_NAME}-{suffix}"
+
+
+class SingleInstanceGuard(QObject):
+    activation_requested = Signal()
+
+    def __init__(self, server_name: str) -> None:
+        super().__init__()
+        self.server_name = server_name
+        self.server = QLocalServer(self)
+        self.pending_sockets: dict[int, QLocalSocket] = {}
+        self.pending_payloads: dict[int, bytearray] = {}
+
+    def start(self) -> bool:
+        notify_status = self._notify_existing_instance()
+        if notify_status == "notified":
+            return False
+        if notify_status == "stale":
+            QLocalServer.removeServer(self.server_name)
+        if self._listen():
+            return True
+        notify_status = self._notify_existing_instance()
+        if notify_status == "notified":
+            return False
+        if notify_status != "stale":
+            return False
+        QLocalServer.removeServer(self.server_name)
+        return self._listen()
+
+    def close(self) -> None:
+        if self.server.isListening():
+            self.server.close()
+        QLocalServer.removeServer(self.server_name)
+
+    def _listen(self) -> bool:
+        if self.server.listen(self.server_name):
+            self.server.newConnection.connect(self._handle_new_connection)
+            return True
+        return False
+
+    def _notify_existing_instance(self) -> str:
+        socket = QLocalSocket()
+        socket.connectToServer(self.server_name)
+        if not socket.waitForConnected(350):
+            error = socket.error()
+            socket.abort()
+            stale_errors = {
+                QLocalSocket.LocalSocketError.ConnectionRefusedError,
+                QLocalSocket.LocalSocketError.ServerNotFoundError,
+            }
+            return "stale" if error in stale_errors else "unreachable"
+        socket.write(SINGLE_INSTANCE_ACTIVATE_MESSAGE)
+        socket.flush()
+        socket.waitForBytesWritten(350)
+        socket.disconnectFromServer()
+        return "notified"
+
+    def _handle_new_connection(self) -> None:
+        while self.server.hasPendingConnections():
+            socket = self.server.nextPendingConnection()
+            if socket is None:
+                continue
+            key = id(socket)
+            self.pending_sockets[key] = socket
+            self.pending_payloads[key] = bytearray()
+            socket.readyRead.connect(lambda current=socket: self._consume_activation_socket(current))
+            socket.disconnected.connect(lambda current=socket: self._discard_activation_socket(current))
+            QTimer.singleShot(700, lambda current=socket: self._discard_activation_socket(current))
+            if socket.bytesAvailable():
+                self._consume_activation_socket(socket)
+
+    def _consume_activation_socket(self, socket: QLocalSocket) -> None:
+        key = id(socket)
+        payload = self.pending_payloads.setdefault(key, bytearray())
+        payload.extend(bytes(socket.read(64)))
+        if b"\n" not in payload and len(payload) < 64:
+            return
+        message = bytes(payload).splitlines()[0].strip()
+        if message == SINGLE_INSTANCE_ACTIVATE_TOKEN:
+            QTimer.singleShot(0, self.activation_requested.emit)
+        self._discard_activation_socket(socket)
+
+    def _discard_activation_socket(self, socket: QLocalSocket) -> None:
+        key = id(socket)
+        if key not in self.pending_sockets and key not in self.pending_payloads:
+            return
+        self.pending_sockets.pop(key, None)
+        self.pending_payloads.pop(key, None)
+        if socket.state() != QLocalSocket.LocalSocketState.UnconnectedState:
+            socket.disconnectFromServer()
+        socket.deleteLater()
 
 
 def configure_windows_app_id() -> None:
@@ -2890,6 +2996,7 @@ class MainWindow(QMainWindow):
         self.browse_buttons: list[QToolButton] = []
         self.status_title_labels: dict[str, list[QLabel]] = {key: [] for key in STATUS_DISPLAY_KEYS}
         self.status_value_labels: dict[str, list[QLabel]] = {key: [] for key in STATUS_DISPLAY_KEYS}
+        self.duplicate_instance_box: QMessageBox | None = None
         self.expanded_min_width = 920
         self.collapsed_min_width = 640
         self.minimum_window_height = 600
@@ -2971,9 +3078,26 @@ class MainWindow(QMainWindow):
     def restore_from_tray(self) -> None:
         if self.tray_icon is not None:
             self.tray_icon.hide()
-        self.showNormal()
+        self.setWindowState((self.windowState() & ~Qt.WindowState.WindowMinimized) | Qt.WindowState.WindowActive)
+        self.show()
         self.raise_()
         self.activateWindow()
+
+    def handle_duplicate_instance_activation(self) -> None:
+        self.restore_from_tray()
+        if self.duplicate_instance_box is not None and self.duplicate_instance_box.isVisible():
+            self.duplicate_instance_box.raise_()
+            self.duplicate_instance_box.activateWindow()
+            return
+        box = QMessageBox(self)
+        self.duplicate_instance_box = box
+        box.setObjectName("duplicateInstanceDialog")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(self.t("duplicate_instance_title"))
+        box.setText(self.t("duplicate_instance_message"))
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.finished.connect(lambda _result: setattr(self, "duplicate_instance_box", None))
+        box.open()
 
     def exit_from_tray(self) -> None:
         if self.tray_icon is not None:
@@ -6295,9 +6419,14 @@ def main() -> int:
     icon_only_start = "--icon-only" in sys.argv
     qt_args = [arg for arg in sys.argv if arg != "--icon-only"]
     app = QApplication(qt_args)
+    single_instance = SingleInstanceGuard(single_instance_server_name())
+    if not single_instance.start():
+        return 0
+    app.aboutToQuit.connect(single_instance.close)
     apply_launcher_icon(app)
     apply_style(app)
     window = MainWindow()
+    single_instance.activation_requested.connect(window.handle_duplicate_instance_activation)
     apply_launcher_icon(app, window)
     if icon_only_start:
         window.apply_icon_only_mode(True, save=False, show_status=False)
