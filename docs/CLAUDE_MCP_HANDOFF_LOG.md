@@ -720,3 +720,189 @@ The current review-follow-up tasks all edit `main.py`, so Codex will implement t
 - `CLAUDE.md`
 - `outputs\PySidePcCafeLauncher\AGENTS.md`
 - `outputs\PySidePcCafeLauncher\CLAUDE.md`
+
+## 2026-07-06 07:45 KST - Claude session handoff: mode-toggle resize animation + v0.1.13 release
+
+### Summary
+
+At the user's direct request in a Claude (Cowork) session, Claude implemented one feature and reproduced the documented packaging flow through a GitHub release. Codex owns the project again from here.
+
+### Feature implemented (main.py, design pre-agreed with Codex via MCP)
+
+- QtCore imports gained `QEasingCurve`, `QPropertyAnimation`.
+- New `self._resize_animation` attribute; helpers `_stop_window_resize_animation` and `_animate_window_resize` (200ms, OutCubic, single reused animation object).
+- `resize_for_detail_panel` gained `animate: bool = False`; while an animation is running, the new target is based on the running animation's `endValue()` so rapid toggles land exactly.
+- `apply_detail_panel_visibility` gained an `animate` passthrough; `toggle_detail_panel` passes `animate=True`.
+- Startup, icon-only, fixed-size skins, maximized, and fullscreen paths remain instant.
+- Verified: ast.parse + py_compile passed. NOT yet manually smoke-tested in the GUI (Easy/Advanced toggle, KO/EN, rapid toggling, at least one skin) - recommended follow-up.
+
+### Release v0.1.13 stable (per docs/PACKAGING_WORKFLOW_FOR_CLAUDE.md)
+
+- v0.1.12 had already been released earlier the same morning and did not contain the animation, so the next patch version was used per section 4.
+- Pipeline: repo commit -> AST/py_compile -> PyInstaller EXE -> Inno Setup installer (unsigned) -> main ZIP with SHA256SUMS -> manifest -> verify (no ReleaseGate) -> EXE smoke test -> `gh release create v0.1.13` with 4 assets -> desktop copy -> old-artifact cleanup (8 items, ~236 MB) -> Package_Changes.txt updated.
+- Release URL: https://github.com/chinnam97/PcCafeLauncher-project/releases/tag/v0.1.13
+- Full step log: `outputs\PySidePcCafeLauncher\RELEASE_LOG_v0.1.13.md`.
+
+### Operational note: MCP bridge timeout workaround
+
+The Claude->Codex MCP bridge times out after ~45s and the timeout kills the Codex session, so long-running work cannot be driven through a single MCP call. Workaround used: Claude writes a deterministic PowerShell runner, then a minimal MCP call has Codex detach it with `Start-Process` (survives the bridge). Reusable pattern: `outputs\PySidePcCafeLauncher\run_release_v0.1.13.ps1`.
+
+### Cleanup candidates / uncommitted state
+
+- Temp helper files left untracked in the repo root: `RELEASE_TASK_v0.1.12.md`, `launch_release_v0.1.12.ps1`, `RELEASE_EXEC_v0.1.12.out.log`, `RELEASE_LOG_v0.1.12.md` (aborted v0.1.12 duplicate attempt - superseded), `RELEASE_LOG_v0.1.13.md`, `run_release_v0.1.13.ps1`. Keep or delete at Codex's discretion.
+- This handoff-log update and `work\release_notes_v0.1.13.md` / `work\github_release_notes_v0.1.13.md` are uncommitted; commit as appropriate.
+- The release commit "Add easy/advanced mode window resize animation and update collaboration docs" is on `main` in `outputs\PySidePcCafeLauncher`.
+
+## 2026-07-06 23:15 KST - Codex refined Easy/Advanced resize animation
+
+### User instruction
+
+The user asked Codex to make the Claude-added animation feel more natural. The handoff log from Claude identified the Easy/Advanced window resize animation as the relevant area and noted that GUI smoke testing was still recommended.
+
+### Claude consultation
+
+Codex consulted Claude in English before editing. Claude identified the main visual issue: the detail panel visibility flipped before the window resize animation, causing a pop/clip feel. Claude recommended sequencing visibility with the animation finish and using a smoother easing curve. After implementation, Claude reviewed the diff and suggested grouping the window and panel-width animations to avoid duration-only sync risk. Codex applied that follow-up.
+
+### Implemented in `main.py`
+
+- Added `DETAIL_MODE_ANIMATION_MS = 240`.
+- Added a `QParallelAnimationGroup` for Easy/Advanced transitions so the window size and detail-panel width finish together.
+- Animated `detail_panel.maximumWidth` between `0` and the active skin detail width during mode changes.
+- Kept the compact action bar hidden during the transition and applied final compact/detail visibility only when the animation group finishes.
+- Restored the detail panel fixed width after each transition.
+- Preserved existing early returns for icon-only, fixed-size image skins, maximized, and fullscreen states.
+- Added handling for the rare equal-window-size case so the detail panel can still animate even when the outer window size is unchanged.
+
+### Validation
+
+- `ast.parse` on `main.py`: passed.
+- `python -m py_compile main.py`: passed.
+- Offscreen collapse/expand animation smoke: passed.
+- Offscreen rapid retarget toggle smoke: passed.
+
+### Remaining note
+
+No blocker-level issues were found by Claude after the grouped-animation change. A real on-screen visual check is still useful for subjective timing/feel on the user's display and DPI settings.
+
+### Follow-up refinement
+
+The user then requested a cleaner reveal sequence:
+
+- When switching to Advanced, the detail panel should appear only after the window resize animation finishes.
+- When switching to Easy, the compact quick-action bar should also appear only after the resize animation finishes.
+- Codex changed the transition so both target widgets are hidden during the window-size animation, then the target widget appears after completion.
+- Added a short `MODE_REVEAL_ANIMATION_MS = 140` fade-in for the final detail panel or compact action bar. This uses Qt opacity animation, not additional image assets, so package size impact should be negligible.
+
+Additional validation:
+
+- `ast.parse` on `main.py`: passed.
+- `python -m py_compile main.py`: passed.
+- Offscreen collapse/expand reveal smoke: passed.
+- Offscreen rapid retarget reveal smoke: passed.
+
+### Icon panel lock refinement
+
+The user then noticed that shortcut icons still moved during the window-size transition because the icon grid/list panel was resizing every animation frame. Codex added a transition-time lock for `list_widget` width:
+
+- `_freeze_icon_panel_width()` records the original min/max width and sets both to the current list width.
+- `_unfreeze_icon_panel_width()` restores the original min/max width when the transition finishes or is stopped.
+- The lock is applied when an animated Easy/Advanced resize begins and is preserved across rapid retargets so it does not capture a transient width.
+- The transition duration was increased from `240ms` to `320ms` to make the resize feel closer to a smooth 60fps-class transition while keeping the UI responsive.
+
+Additional validation:
+
+- `ast.parse` on `main.py`: passed.
+- `python -m py_compile main.py`: passed.
+- Offscreen icon panel width lock smoke: passed.
+- Offscreen rapid toggle icon lock smoke: passed.
+
+## 2026-07-07 KST - Codex locked icon panel position during mode transition
+
+### User instruction
+
+The user noticed that the icon panel still shifted horizontally during the Easy/Advanced resize animation and asked for its position to remain fixed during the transition.
+
+The user also updated the collaboration policy: project-related user requests should be forwarded to Claude as context by default, then Codex should decide whether to keep the work local, delegate to Claude, or split it with available sub-agents based on efficiency. If Claude is unavailable or slow, Codex should record that and continue without blocking.
+
+### Claude consultation
+
+Codex attempted to consult Claude in English before editing, but the direct Claude CLI call timed out after 180 seconds. Per the updated policy, Codex proceeded locally and recorded the timeout.
+Codex also attempted a post-implementation Claude review after validation, but that direct Claude CLI call timed out after 60 seconds. No Claude review findings were received for this change.
+
+### Implemented in `main.py`
+
+- Stored the icon-grid container as `self.main_panel` so the transition lock can control the parent layout frame, not only the `list_widget`.
+- Expanded `_freeze_icon_panel_width()` to lock both:
+  - `list_widget` min/max width
+  - `main_panel` min/max width
+- Added a temporary root-layout alignment lock for `main_panel`:
+  - During animation: `AlignLeft | AlignTop`
+  - After animation or stop: restore the original layout alignment
+- This prevents `QHBoxLayout` from centering or shifting the fixed-width main panel while the window width changes.
+
+### Collaboration docs updated
+
+- `AGENTS.md`
+- `CLAUDE.md`
+- `outputs\PySidePcCafeLauncher\AGENTS.md`
+- `outputs\PySidePcCafeLauncher\CLAUDE.md`
+
+The docs now state that Codex mirrors project requests to Claude, evaluates division of labor, may use sub-agents for low-conflict independent work, and continues safely if Claude calls time out.
+
+### Validation
+
+- `ast.parse` on `main.py`: passed.
+- `python -m py_compile main.py`: passed.
+- Offscreen Easy->Advanced and Advanced->Easy geometry smoke: passed.
+  - Mid-animation `mainPanel` x/y/width remained fixed.
+  - Mid-animation `list_widget` x/y/width remained fixed.
+  - Width and alignment locks restored after completion.
+- Offscreen rapid retarget geometry smoke: passed.
+  - Mid-animation collapse->expand retarget kept `mainPanel` and `list_widget` geometry fixed.
+  - Width and alignment locks restored after the retargeted animation completed.
+
+## 2026-07-07 KST - Policy update: Claude leads practical work for direct-to-Claude requests
+
+### User instruction
+
+The user instructed that when project-related requests come directly to Claude (e.g., Claude Cowork sessions), the flow should mirror the Codex-side rule, and additionally that Claude OWNS the practical work (implementation/execution) in that case. Codex remains lead for everything routed through Codex.
+
+### Codex consultation
+
+Claude consulted Codex via MCP before editing. Codex agreed with two wording suggestions (make "the same way" explicit as "symmetric to the Codex-led procedure in section 6"; note the handoff log is created if missing), and confirmed no objection to the strengthened Claude-owns-practical-work rule.
+
+### Documentation updated (by Claude)
+
+- `AGENTS.md` (workspace root): new bullet in the operating rules.
+- `CLAUDE.md` (workspace root): intro sentence + new item 8 in the basic flow.
+- `outputs\PySidePcCafeLauncher\AGENTS.md`: new paragraph in section 6 intro.
+- `outputs\PySidePcCafeLauncher\CLAUDE.md`: role paragraph sentence + new item 8 in the standard flow.
+
+### New rule summary
+
+For direct-to-Claude user requests: Claude leads implementation/execution; Claude relays key context to Codex in English for pre/post consultation symmetric to the Codex-led procedure; Claude decides sub-agent usage by task nature; if a Codex call fails or stalls, Claude records the cause and proceeds within reason; results are recorded in this handoff log (created if missing) so Codex can take over. Same-file no-concurrent-edit and user-data protection rules apply unchanged.
+
+## 2026-07-07 KST - Claude delivered the missed post-review of the mode-transition animation
+
+### Background
+
+Codex's last two animation changes (grouped window+panel transition, reveal fade, icon panel width/alignment locks) could not get a Claude review at the time because direct Claude CLI calls timed out. The user asked Claude to perform the review directly and fix anything found.
+
+### Review result (Claude)
+
+Reviewed the full uncommitted main.py diff. Sound: QParallelAnimationGroup ownership and deleteLater cleanup; mid-animation retarget based on the running size animation's endValue; freeze/unfreeze pairing preserved across retargets; alignment lock is safe because main_panel expands via its child layout, so alignmentRect does not collapse it to sizeHint; reveal fade cleanup restores opacity and clears the graphics effect.
+
+One defect found and fixed by Claude:
+
+- `apply_icon_only_mode` did not stop an in-flight Easy/Advanced transition. If icon-only mode activated during the 320ms animation, the pending `finished` callback would re-show the detail panel while icon-only was active, and the icon panel width/alignment locks would leak.
+- Fix: call `self._stop_window_resize_animation()` at the top of `apply_icon_only_mode` (with explanatory comment). The stop path restores the detail panel fixed width and unfreezes the icon panel locks; it is a no-op when nothing is running.
+
+### Validation
+
+- `ast.parse` on `main.py`: passed (run by Codex on the machine).
+- `py_compile` failed only with a `__pycache__` write PermissionError in the read-only sandbox; not a code issue.
+- Codex acknowledged the fix via MCP.
+
+### Remaining note
+
+An on-screen visual check of the icon-only edge case (toggle mode, then immediately enable icon-only within ~320ms) is still worth a quick manual look, though the timing window is hard to hit by hand.

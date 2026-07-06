@@ -163,6 +163,7 @@ PDF 렌더링 검증은 Poppler `pdftoppm.exe`를 사용한다. 이 프로젝트
 
 ```text
 C:\Users\hm\AppData\Local\Microsoft\WinGet\Packages\oschwartz10612.Poppler_Microsoft.Winget.Source_8wekyb3d8bbwe\poppler-24.08.0\Library\bin\pdftoppm.exe
+C:\Users\hm\.cache\codex-runtimes\codex-primary-runtime\dependencies\native\poppler\Library\bin\pdftoppm.exe
 ```
 
 ## 6. 런처 EXE 빌드

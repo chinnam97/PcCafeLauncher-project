@@ -24,6 +24,7 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QPointF,
+    QParallelAnimationGroup,
     QPropertyAnimation,
     QRect,
     QSize,
@@ -48,6 +49,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QGroupBox,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -114,6 +116,8 @@ ACTION_ICON_SIZE = 24
 DETAIL_ACTION_ICON_SIZE = 26
 ICON_SIZE_BADGE_ICON_SIZE = 32
 STANDARD_FALLBACK_ICON_SIZE = ACTION_ICON_SIZE
+DETAIL_MODE_ANIMATION_MS = 320
+MODE_REVEAL_ANIMATION_MS = 140
 ICON_CACHE_LIMIT = 512
 BUTTON_ICON_CACHE_LIMIT = 256
 FALLBACK_ICON_CACHE_LIMIT = 128
@@ -2901,7 +2905,14 @@ class MainWindow(QMainWindow):
         self.tray_restore_action: QAction | None = None
         self.tray_exit_action: QAction | None = None
         self.loading_overlay: LoadingOverlay | None = None
+        self._detail_mode_animation_group: QParallelAnimationGroup | None = None
         self._resize_animation: QPropertyAnimation | None = None
+        self._detail_panel_width_animation: QPropertyAnimation | None = None
+        self._resize_animation_target_detail_visible: bool | None = None
+        self._mode_reveal_animation: QPropertyAnimation | None = None
+        self._mode_reveal_widget: QWidget | None = None
+        self._icon_panel_width_lock: tuple[int, int, int, int] | None = None
+        self._icon_panel_alignment_lock = None
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setSingleShot(True)
         self.refresh_timer.setInterval(140)
@@ -3128,6 +3139,7 @@ class MainWindow(QMainWindow):
 
         main_panel = QFrame()
         main_panel.setObjectName("mainPanel")
+        self.main_panel = main_panel
         main_layout = QVBoxLayout(main_panel)
         main_layout.setContentsMargins(0, 0, 0, 0)
         main_layout.setSpacing(12)
@@ -4411,10 +4423,15 @@ class MainWindow(QMainWindow):
                 force_icon_only=True,
             )
 
+    def detail_panel_width(self, skin: SkinSettings | None = None) -> int:
+        skin = skin or self.skin
+        ui = skin_ui_patch(skin)
+        return int_patch_value(ui, "detail_panel_width", 370, 280, 520)
+
     def detail_panel_delta_width(self, skin: SkinSettings | None = None) -> int:
         skin = skin or self.skin
         ui = skin_ui_patch(skin)
-        detail_width = int_patch_value(ui, "detail_panel_width", 370, 280, 520)
+        detail_width = self.detail_panel_width(skin)
         panel_spacing = int_patch_value(ui, "panel_spacing", 14, 0, 48)
         return detail_width + panel_spacing
 
@@ -4485,27 +4502,212 @@ class MainWindow(QMainWindow):
     def update_window_minimum_for_detail_state(self) -> None:
         self.apply_window_resize_policy()
 
-    def _stop_window_resize_animation(self) -> None:
-        animation = self._resize_animation
+    def _restore_detail_panel_width(self) -> None:
+        self.detail_panel.setFixedWidth(self.detail_panel_width())
+
+    def _freeze_icon_panel_width(self) -> None:
+        if self._icon_panel_width_lock is not None:
+            return
+        list_width = max(1, self.list_widget.width())
+        panel_width = max(1, self.main_panel.width())
+        self._icon_panel_width_lock = (
+            self.list_widget.minimumWidth(),
+            self.list_widget.maximumWidth(),
+            self.main_panel.minimumWidth(),
+            self.main_panel.maximumWidth(),
+        )
+        self.list_widget.setMinimumWidth(list_width)
+        self.list_widget.setMaximumWidth(list_width)
+        self.main_panel.setMinimumWidth(panel_width)
+        self.main_panel.setMaximumWidth(panel_width)
+        index = self.root_layout.indexOf(self.main_panel)
+        if index >= 0:
+            item = self.root_layout.itemAt(index)
+            if item is not None:
+                self._icon_panel_alignment_lock = item.alignment()
+                self.root_layout.setAlignment(
+                    self.main_panel,
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+                )
+
+    def _unfreeze_icon_panel_width(self) -> None:
+        locked_width = self._icon_panel_width_lock
+        if locked_width is None:
+            return
+        self._icon_panel_width_lock = None
+        list_minimum_width, list_maximum_width, panel_minimum_width, panel_maximum_width = locked_width
+        self.list_widget.setMinimumWidth(list_minimum_width)
+        self.list_widget.setMaximumWidth(list_maximum_width)
+        self.main_panel.setMinimumWidth(panel_minimum_width)
+        self.main_panel.setMaximumWidth(panel_maximum_width)
+        alignment = self._icon_panel_alignment_lock
+        self._icon_panel_alignment_lock = None
+        if alignment is not None:
+            self.root_layout.setAlignment(self.main_panel, alignment)
+
+    def _stop_mode_reveal_animation(self) -> None:
+        animation = self._mode_reveal_animation
         if animation is not None:
             animation.stop()
+            animation.deleteLater()
+        widget = self._mode_reveal_widget
+        if widget is not None:
+            effect = widget.graphicsEffect()
+            if isinstance(effect, QGraphicsOpacityEffect):
+                effect.setOpacity(1.0)
+                widget.setGraphicsEffect(None)
+        self._mode_reveal_animation = None
+        self._mode_reveal_widget = None
 
-    def _animate_window_resize(self, target_size: QSize) -> None:
-        if target_size == self.size():
-            self._stop_window_resize_animation()
-            return
-        animation = self._resize_animation
-        if animation is None:
-            animation = QPropertyAnimation(self, b"size", self)
-            animation.setDuration(200)
-            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-            self._resize_animation = animation
-        animation.stop()
-        animation.setStartValue(self.size())
-        animation.setEndValue(target_size)
+    def _fade_in_mode_widget(self, widget: QWidget) -> None:
+        self._stop_mode_reveal_animation()
+        widget.setVisible(True)
+        effect = QGraphicsOpacityEffect(widget)
+        effect.setOpacity(0.0)
+        widget.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setDuration(MODE_REVEAL_ANIMATION_MS)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+
+        def finish_reveal() -> None:
+            if self._mode_reveal_animation is not animation:
+                return
+            effect.setOpacity(1.0)
+            widget.setGraphicsEffect(None)
+            animation.deleteLater()
+            self._mode_reveal_animation = None
+            self._mode_reveal_widget = None
+
+        animation.finished.connect(finish_reveal)
+        self._mode_reveal_animation = animation
+        self._mode_reveal_widget = widget
         animation.start()
 
-    def resize_for_detail_panel(self, visible: bool, base_width: int | None = None, animate: bool = False) -> None:
+    def _finish_window_resize_animation(self) -> None:
+        target_visible = self._resize_animation_target_detail_visible
+        self._resize_animation_target_detail_visible = None
+        animation_group = self._detail_mode_animation_group
+        self._detail_mode_animation_group = None
+        self._resize_animation = None
+        self._detail_panel_width_animation = None
+        if target_visible is None:
+            if animation_group is not None:
+                animation_group.deleteLater()
+            self._unfreeze_icon_panel_width()
+            return
+        self._restore_detail_panel_width()
+        self.detail_panel.setVisible(target_visible)
+        self.compact_action_bar.setVisible(not target_visible)
+        self._unfreeze_icon_panel_width()
+        self.root_widget.update()
+        self._fade_in_mode_widget(self.detail_panel if target_visible else self.compact_action_bar)
+        if animation_group is not None:
+            animation_group.deleteLater()
+
+    def _stop_window_resize_animation(
+        self,
+        restore_detail_width: bool = True,
+        restore_icon_panel_width: bool = True,
+    ) -> None:
+        self._stop_mode_reveal_animation()
+        animation_group = self._detail_mode_animation_group
+        if animation_group is not None:
+            animation_group.stop()
+            animation_group.deleteLater()
+            self._detail_mode_animation_group = None
+        else:
+            animation = self._resize_animation
+            if animation is not None:
+                animation.stop()
+            detail_animation = self._detail_panel_width_animation
+            if detail_animation is not None:
+                detail_animation.stop()
+        self._resize_animation = None
+        self._detail_panel_width_animation = None
+        self._resize_animation_target_detail_visible = None
+        if restore_detail_width:
+            self._restore_detail_panel_width()
+        if restore_icon_panel_width:
+            self._unfreeze_icon_panel_width()
+
+    def _detail_panel_animation_start_width(self, target_visible: bool) -> int:
+        detail_width = self.detail_panel_width()
+        detail_animation = self._detail_panel_width_animation
+        if detail_animation is not None and detail_animation.state() == QPropertyAnimation.State.Running:
+            return max(0, min(detail_width, self.detail_panel.maximumWidth()))
+        if target_visible and not self.detail_panel.isVisible():
+            return 0
+        return max(0, min(detail_width, self.detail_panel.width()))
+
+    def _animate_detail_panel_width(self, target_visible: bool) -> None:
+        detail_width = self.detail_panel_width()
+        start_width = self._detail_panel_animation_start_width(target_visible)
+        end_width = detail_width if target_visible else 0
+        self.detail_panel.setVisible(True)
+        self.detail_panel.setMinimumWidth(0)
+        self.detail_panel.setMaximumWidth(start_width)
+
+        animation = QPropertyAnimation(self.detail_panel, b"maximumWidth")
+        animation.setDuration(DETAIL_MODE_ANIMATION_MS)
+        animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        animation.setStartValue(start_width)
+        animation.setEndValue(end_width)
+        self._detail_panel_width_animation = animation
+
+    def _animate_window_resize(
+        self,
+        target_size: QSize,
+        detail_visible: bool | None = None,
+        animate_detail_panel: bool = False,
+    ) -> None:
+        if target_size == self.size():
+            if detail_visible is None:
+                self._stop_window_resize_animation()
+            elif not animate_detail_panel:
+                self._stop_window_resize_animation()
+                self._resize_animation_target_detail_visible = detail_visible
+                self._finish_window_resize_animation()
+            else:
+                self._stop_window_resize_animation(restore_detail_width=False, restore_icon_panel_width=False)
+                self._freeze_icon_panel_width()
+                self._resize_animation_target_detail_visible = detail_visible
+                animation_group = QParallelAnimationGroup(self)
+                animation_group.finished.connect(self._finish_window_resize_animation)
+                self._animate_detail_panel_width(detail_visible)
+                if self._detail_panel_width_animation is not None:
+                    animation_group.addAnimation(self._detail_panel_width_animation)
+                self._detail_mode_animation_group = animation_group
+                animation_group.start()
+            return
+        self._stop_window_resize_animation(restore_detail_width=False, restore_icon_panel_width=False)
+        self._freeze_icon_panel_width()
+        self._resize_animation_target_detail_visible = detail_visible
+        animation_group = QParallelAnimationGroup(self)
+        animation_group.finished.connect(self._finish_window_resize_animation)
+        animation = QPropertyAnimation(self, b"size")
+        animation.setStartValue(self.size())
+        animation.setEndValue(target_size)
+        animation.setDuration(DETAIL_MODE_ANIMATION_MS)
+        animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        animation_group.addAnimation(animation)
+        self._resize_animation = animation
+        if detail_visible is not None and animate_detail_panel:
+            self._animate_detail_panel_width(detail_visible)
+            if self._detail_panel_width_animation is not None:
+                animation_group.addAnimation(self._detail_panel_width_animation)
+        self._detail_mode_animation_group = animation_group
+        animation_group.start()
+
+    def resize_for_detail_panel(
+        self,
+        visible: bool,
+        base_width: int | None = None,
+        animate: bool = False,
+        animate_detail_panel: bool = False,
+        reveal_detail_panel_after_animation: bool = False,
+    ) -> None:
         self.update_window_minimum_for_detail_state()
         if self.fixed_size_skin_active():
             return
@@ -4528,7 +4730,8 @@ class MainWindow(QMainWindow):
             target_width = min(target_width, screen.availableGeometry().width())
         target_size = QSize(target_width, self.height())
         if animate and self.isVisible():
-            self._animate_window_resize(target_size)
+            detail_visible = visible if (animate_detail_panel or reveal_detail_panel_after_animation) else None
+            self._animate_window_resize(target_size, detail_visible, animate_detail_panel=animate_detail_panel)
         else:
             self._stop_window_resize_animation()
             self.resize(target_size)
@@ -4554,15 +4757,33 @@ class MainWindow(QMainWindow):
             return
 
         base_width = self.width()
-        self.detail_panel.setVisible(visible)
-        self.compact_action_bar.setVisible(not visible)
+        animated_resize = bool(
+            resize_window
+            and animate
+            and self.isVisible()
+            and not self.fixed_size_skin_active()
+            and not self.isMaximized()
+            and not self.isFullScreen()
+        )
+        if animated_resize:
+            self.detail_panel.setVisible(False)
+            self.compact_action_bar.setVisible(False)
+        else:
+            self._stop_window_resize_animation()
+            self.detail_panel.setVisible(visible)
+            self.compact_action_bar.setVisible(not visible)
         self.detail_toggle_button.blockSignals(True)
         self.detail_toggle_button.setChecked(visible)
         self.detail_toggle_button.setText(self.t("mode_advanced") if visible else self.t("mode_easy"))
         self.detail_toggle_button.blockSignals(False)
         self.update_toolbar_mode_style(visible)
         if resize_window:
-            self.resize_for_detail_panel(visible, base_width, animate=animate)
+            self.resize_for_detail_panel(
+                visible,
+                base_width,
+                animate=animate,
+                reveal_detail_panel_after_animation=animated_resize,
+            )
         else:
             self.update_window_minimum_for_detail_state()
         self.root_widget.update()
@@ -4584,6 +4805,10 @@ class MainWindow(QMainWindow):
         resize_window: bool = True,
     ) -> None:
         active = bool(active)
+        # Stop any in-flight Easy/Advanced mode transition first. Otherwise its
+        # finish callback could re-show the detail panel while icon-only mode
+        # is active and leave the icon panel width/alignment locks applied.
+        self._stop_window_resize_animation()
         was_active = self.icon_only
         if active and not was_active:
             self.pre_icon_only_size = self.size()
