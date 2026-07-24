@@ -6,7 +6,7 @@
   - 사전 도구(git, Node/npm) 확인
   - Codex CLI 설치 확인 및 설치 안내
   - git 저장소 초기화 + 사용자 신원 확인 + 최초 커밋 (아직 저장소가 아니면)
-  - 손상된 .git 자동 복구
+  - 기존 .git 무결성 확인(문제 시 보존하고 복구 안내)
   - 협업 스크립트 사용법 안내
 
 .USAGE
@@ -60,10 +60,13 @@ if (Test-Cmd codex) {
 $isRepo = $false
 try { git rev-parse --is-inside-work-tree 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { $isRepo = $true } } catch {}
 
-# 깨졌거나 미완성인 .git 감지 후 복구
+# 깨졌거나 미완성인 .git은 이력 보존을 위해 자동 삭제하지 않는다.
 if (-not $isRepo -and (Test-Path '.git')) {
-    Write-Host "[!] 손상되었거나 미완성인 .git 폴더를 발견했습니다. 정리 후 다시 초기화합니다." -ForegroundColor Yellow
-    Remove-Item -Recurse -Force '.git'
+    throw @"
+기존 .git 폴더가 있지만 git 저장소로 읽을 수 없습니다.
+커밋 이력 손실을 막기 위해 자동 삭제하지 않았습니다.
+먼저 프로젝트를 복사해 백업한 뒤 'git fsck --full' 결과를 확인하고 수동으로 복구하세요.
+"@
 }
 
 # git 신원 확인 (없으면 커밋이 실패한다)

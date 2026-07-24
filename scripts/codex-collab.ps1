@@ -15,7 +15,7 @@
   scripts\codex-collab.ps1 exec   codex/steam-refresh "<Codex 작업 지시서>"
   scripts\codex-collab.ps1 diff   codex/steam-refresh [-Base main]
   scripts\codex-collab.ps1 merge  codex/steam-refresh [-Base main] [-KeepTree]
-  scripts\codex-collab.ps1 clean  codex/steam-refresh
+  scripts\codex-collab.ps1 clean  codex/steam-refresh [-Force]
 
 .NOTES
   - 브랜치 이름에 꺾쇠괄호 < > 를 넣지 말 것 (자리표시자 표기일 뿐).
@@ -36,7 +36,8 @@ param(
     [string]$Prompt,
 
     [string]$Base = 'main',
-    [switch]$KeepTree
+    [switch]$KeepTree,
+    [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,12 +60,42 @@ function Get-TreeRoot([string]$repoRoot) {
 }
 
 function Get-TreePath([string]$repoRoot, [string]$branch) {
-    return (Join-Path (Get-TreeRoot $repoRoot) (Get-SafeName $branch))
+    $treeRoot = [IO.Path]::GetFullPath((Get-TreeRoot $repoRoot))
+    $treePath = [IO.Path]::GetFullPath((Join-Path $treeRoot (Get-SafeName $branch)))
+    $rootPrefix = $treeRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    if (-not $treePath.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "worktree 경로가 허용된 루트를 벗어납니다: $treePath"
+    }
+    return $treePath
+}
+
+function Assert-ValidBranchName([string]$name, [string]$label) {
+    if (-not $name) { throw "$label 이름이 필요합니다." }
+    if (($name -split '/') | Where-Object { $_ -in @('.', '..') }) {
+        throw "$label 이름에 '.' 또는 '..' 경로 구성요소를 사용할 수 없습니다: $name"
+    }
+    git check-ref-format --branch $name 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "유효하지 않은 $label 이름입니다: $name" }
+}
+
+function Test-RegisteredWorktree([string]$tree) {
+    $expected = [IO.Path]::GetFullPath($tree).TrimEnd('\', '/')
+    $registered = git worktree list --porcelain |
+        Where-Object { $_ -like 'worktree *' } |
+        ForEach-Object { [IO.Path]::GetFullPath($_.Substring(9)).TrimEnd('\', '/') }
+    return [bool]($registered | Where-Object { $_.Equals($expected, [StringComparison]::OrdinalIgnoreCase) })
+}
+
+function Assert-RegisteredWorktree([string]$tree) {
+    if (-not (Test-RegisteredWorktree $tree)) {
+        throw "등록된 git worktree가 아닙니다. 자동 삭제하지 않습니다: $tree"
+    }
 }
 
 function Require-Branch {
     if (-not $Branch) { throw "브랜치 이름이 필요합니다. 예: scripts\codex-collab.ps1 $Command codex/my-task" }
     if ($Branch -match '[<>]') { throw "브랜치 이름에 꺾쇠괄호(< >)를 넣지 마세요. 실제 이름을 쓰세요. 예: codex/steam-refresh" }
+    Assert-ValidBranchName $Branch '브랜치'
 }
 
 $repoRoot = Get-RepoRoot
@@ -89,6 +120,7 @@ switch ($Command) {
 
     'new' {
         Require-Branch
+        Assert-ValidBranchName $Base '기준 브랜치'
         Assert-HasCommit
         $tree = Get-TreePath $repoRoot $Branch
         if (Test-Path $tree) { throw "이미 worktree 폴더가 존재합니다: $tree  (정리: scripts\codex-collab.ps1 clean $Branch)" }
@@ -115,6 +147,7 @@ switch ($Command) {
         if (-not $Prompt) { throw "Codex 에 전달할 지시서가 필요합니다 (세 번째 인자)." }
         $tree = Get-TreePath $repoRoot $Branch
         if (-not (Test-Path $tree)) { throw "worktree 가 없습니다. 먼저 'new $Branch' 를 실행하세요." }
+        Assert-RegisteredWorktree $tree
         if (-not (Get-Command codex -ErrorAction SilentlyContinue)) {
             throw "codex CLI 를 찾을 수 없습니다. scripts\bootstrap.ps1 로 설치하세요."
         }
@@ -137,6 +170,7 @@ $Prompt
 
     'diff' {
         Require-Branch
+        Assert-ValidBranchName $Base '기준 브랜치'
         Write-Host "== $Base...$Branch diff ==" -ForegroundColor Cyan
         git --no-pager diff "$Base...$Branch"
         Write-Host "`n== 커밋 로그 ==" -ForegroundColor Cyan
@@ -145,9 +179,11 @@ $Prompt
 
     'merge' {
         Require-Branch
+        Assert-ValidBranchName $Base '기준 브랜치'
         $tree = Get-TreePath $repoRoot $Branch
 
         if (Test-Path $tree) {
+            Assert-RegisteredWorktree $tree
             $dirty = (git -C $tree status --porcelain)
             if ($dirty) { throw "worktree 에 커밋되지 않은 변경이 있습니다. 먼저 커밋하세요:`n$dirty" }
         }
@@ -166,7 +202,19 @@ $Prompt
     'clean' {
         Require-Branch
         $tree = Get-TreePath $repoRoot $Branch
-        if (Test-Path $tree) { git worktree remove --force $tree 2>$null; Remove-Item -Recurse -Force $tree -ErrorAction SilentlyContinue }
+        if (Test-Path $tree) {
+            Assert-RegisteredWorktree $tree
+            $dirty = (git -C $tree status --porcelain)
+            if ($dirty -and -not $Force) {
+                throw "worktree 에 커밋되지 않은 변경이 있습니다. 보존을 위해 정리를 중단합니다. 확인 후 -Force를 명시하세요:`n$dirty"
+            }
+            if ($Force) {
+                git worktree remove --force $tree
+            } else {
+                git worktree remove $tree
+            }
+            if ($LASTEXITCODE -ne 0) { throw "git worktree remove가 실패했습니다: $tree" }
+        }
         git worktree prune
         Write-Host "정리 완료: $Branch" -ForegroundColor Green
     }

@@ -11,11 +11,11 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import uuid
+import zipfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from PySide6.QtCore import (
@@ -28,6 +28,7 @@ from PySide6.QtCore import (
     QParallelAnimationGroup,
     QPropertyAnimation,
     QRect,
+    QSignalBlocker,
     QSize,
     Qt,
     QThread,
@@ -80,6 +81,7 @@ except ImportError:
 
 APP_TITLE = "PC Cafe Launcher"
 APP_DISPLAY_TITLE = "PcCafeLauncher"
+APP_VERSION = "1.0.1"
 SINGLE_INSTANCE_SERVER_NAME = "pc-cafe-launcher-single-instance"
 SINGLE_INSTANCE_ACTIVATE_TOKEN = b"activate"
 SINGLE_INSTANCE_ACTIVATE_MESSAGE = SINGLE_INSTANCE_ACTIVATE_TOKEN + b"\n"
@@ -91,7 +93,42 @@ SKIN_PATH = APP_DIR / "launcher_skin.json"
 SCHEMA_VERSION_KEY = "schemaVersion"
 APP_LIST_SCHEMA_VERSION = 1
 SKIN_SETTINGS_SCHEMA_VERSION = 1
+SKIN_BUNDLE_SCHEMA = "pc-cafe-launcher-skin-bundle/v1"
 SKIN_PATCH_SCHEMA = "pc-cafe-launcher-skin-patch/v1"
+DIRECT_APPLY_SCHEMA = "pc-cafe-launcher-direct-apply/v1"
+LAUNCHER_SKIN_CONTRACT_SCHEMA_VERSION = 1
+SKIN_BUNDLE_MAX_MEMBERS = 128
+SKIN_BUNDLE_MAX_MEMBER_BYTES = 16 * 1024 * 1024
+SKIN_BUNDLE_MAX_TOTAL_BYTES = 80 * 1024 * 1024
+SKIN_BUNDLE_MAX_JSON_BYTES = 1024 * 1024
+SKIN_BUNDLE_MAX_MEMBER_NAME_LENGTH = 180
+SKIN_BUNDLE_MAX_MEMBER_DEPTH = 6
+SKIN_BUNDLE_MAX_COMPRESSION_RATIO = 200
+SKIN_APPLY_BACKUP_DIR_NAME = "skin_backups"
+SKIN_APPLY_BACKUP_RETENTION = 20
+SKIN_APPLY_BACKUP_TOKEN_RE = re.compile(r"^\d{8}_\d{6}_[0-9a-f]{8}$")
+SKIN_APPLY_PRESERVED_SETTING_KEYS = ("language", "detail_panel_visible", "icon_only", "icon_size")
+SKIN_OPERATION_LOCK_NAME = ".skin_apply_restore.lock"
+SKIN_OPERATION_LOCK_STALE_SECONDS = 30 * 60
+WINDOWS_RESERVED_FILE_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{number}" for number in range(1, 10)),
+    *(f"LPT{number}" for number in range(1, 10)),
+}
+SKIN_BUNDLE_ASSET_KEYS = (
+    "background",
+    "main_frame",
+    "detail_frame",
+    "button",
+    "button_hover",
+    "button_pressed",
+    "input",
+    "input_focus",
+    "list_selection",
+)
 STARTUP_SCRIPT_NAME = "PC Cafe Launcher Startup.vbs"
 APP_ICON_CANDIDATES = [
     APP_DIR / "launcher_icon.ico",
@@ -314,6 +351,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "load_error_message": "Could not read app list.\n\n{error}",
         "save_error_title": "Save error",
         "save_error_message": "Could not save app list.\n\n{error}",
+        "skin_save_error_message": "Could not save skin settings.\n\n{error}",
         "schema_blocked_title": "Newer app list format",
         "schema_blocked_message": (
             "This app list uses data format v{version}. This build supports v{supported}. "
@@ -508,6 +546,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "load_error_message": "앱 목록을 읽지 못했습니다.\n\n{error}",
         "save_error_title": "저장 오류",
         "save_error_message": "앱 목록을 저장하지 못했습니다.\n\n{error}",
+        "skin_save_error_message": "스킨 설정을 저장하지 못했습니다.\n\n{error}",
         "schema_blocked_title": "새 앱 목록 형식",
         "schema_blocked_message": (
             "이 앱 목록은 데이터 형식 v{version}을 사용합니다. 현재 빌드는 v{supported}까지 지원합니다. "
@@ -725,6 +764,13 @@ def schema_version_value(data: dict[str, Any], default: int = 0) -> int:
     return max(0, version)
 
 
+def semantic_version(value: Any) -> tuple[int, int, int] | None:
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", str(value or "").strip())
+    if match is None:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
 class UnsupportedAppListSchemaError(ValueError):
     def __init__(self, version: int) -> None:
         self.version = version
@@ -816,7 +862,11 @@ class SkinSettings:
 
     def save(self, path: Path) -> None:
         data = {SCHEMA_VERSION_KEY: SKIN_SETTINGS_SCHEMA_VERSION, **asdict(self)}
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        lock_path = acquire_skin_operation_lock(path.parent, "settings-save")
+        try:
+            atomic_write_json(path, data, uuid.uuid4().hex)
+        finally:
+            release_skin_operation_lock(lock_path)
 
     def palette(self) -> dict[str, str]:
         values = dict(SKIN_PRESETS.get(self.preset, SKIN_PRESETS["Arcade Dark"]))
@@ -917,19 +967,48 @@ def skin_patch_path(value: str) -> Path | None:
     return path if path.exists() else None
 
 
+_SKIN_PATCH_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_SKIN_PATCH_CACHE_KEYS: dict[str, tuple[str, int, int]] = {}
+
+
+def clear_skin_patch_cache() -> None:
+    _SKIN_PATCH_CACHE.clear()
+    _SKIN_PATCH_CACHE_KEYS.clear()
+
+
 def load_skin_patch(value: str) -> dict[str, Any]:
     path = skin_patch_path(value)
     if path is None:
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        resolved = path.resolve()
+        stat = resolved.stat()
+    except OSError:
+        return {}
+    path_key = str(resolved).casefold()
+    cache_key = (path_key, stat.st_mtime_ns, stat.st_size)
+    cached = _SKIN_PATCH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
+        data = json.loads(resolved.read_text(encoding="utf-8"))
     except Exception:
-        return {}
+        data = {}
     if not isinstance(data, dict):
-        return {}
-    schema = data.get("schema")
-    if schema is not None and schema != SKIN_PATCH_SCHEMA:
-        return {}
+        data = {}
+    elif (schema := data.get("schema")) is not None and schema != SKIN_PATCH_SCHEMA:
+        data = {}
+
+    previous_key = _SKIN_PATCH_CACHE_KEYS.get(path_key)
+    if previous_key is not None and previous_key != cache_key:
+        _SKIN_PATCH_CACHE.pop(previous_key, None)
+    _SKIN_PATCH_CACHE_KEYS[path_key] = cache_key
+    _SKIN_PATCH_CACHE[cache_key] = data
+    while len(_SKIN_PATCH_CACHE) > 32:
+        evicted_key = next(iter(_SKIN_PATCH_CACHE))
+        _SKIN_PATCH_CACHE.pop(evicted_key, None)
+        if _SKIN_PATCH_CACHE_KEYS.get(evicted_key[0]) == evicted_key:
+            _SKIN_PATCH_CACHE_KEYS.pop(evicted_key[0], None)
     return data
 
 
@@ -1027,6 +1106,1556 @@ def alpha_patch_value(values: dict[str, Any], key: str, default: int) -> int:
 
 def skin_asset_path(value: str) -> Path | None:
     return existing_path(value, allow_external_absolute=False)
+
+
+def direct_apply_issue(label: str, message: str, field: str = "") -> dict[str, str]:
+    return {"label": label, "message": message, "field": field}
+
+
+def direct_apply_status_label(status: str) -> str:
+    return {
+        "ready": "적용 가능",
+        "warning": "주의 필요",
+        "blocked": "차단됨",
+        "launcher_missing": "런처 없음",
+        "adapter_stub": "스텁 검토",
+        "error": "오류",
+    }.get(status, "확인 필요")
+
+
+def direct_apply_json_response(payload: dict[str, Any]) -> None:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+
+
+def strict_json_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    data: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        data[key] = value
+    return data
+
+
+def safe_zip_member_name(value: str, *, field: str, errors: list[dict[str, str]]) -> str:
+    raw = str(value or "").replace("\\", "/")
+    if not raw:
+        errors.append(direct_apply_issue("안전하지 않은 경로", "ZIP 내부 경로가 비어 있음", field))
+        return ""
+    if raw != raw.strip() or any(ord(character) < 32 for character in raw):
+        errors.append(direct_apply_issue("안전하지 않은 경로", f"공백 또는 제어 문자가 포함된 경로는 허용되지 않음: {raw!r}", field))
+        return ""
+    if raw.startswith("/") or re.match(r"^[a-zA-Z]:", raw):
+        errors.append(direct_apply_issue("안전하지 않은 경로", f"절대 경로는 허용되지 않음: {raw}", field))
+        return ""
+    if ":" in raw:
+        errors.append(direct_apply_issue("안전하지 않은 경로", f"대체 데이터 스트림 경로는 허용되지 않음: {raw}", field))
+        return ""
+    if re.search(r'[<>"|?*]', raw):
+        errors.append(direct_apply_issue("안전하지 않은 경로", f"Windows에서 사용할 수 없는 문자가 포함됨: {raw}", field))
+        return ""
+
+    path = PurePosixPath(raw)
+    if any(part in {"", ".", ".."} for part in path.parts):
+        errors.append(direct_apply_issue("안전하지 않은 경로", f"상위 경로 이동은 허용되지 않음: {raw}", field))
+        return ""
+    for part in path.parts:
+        if part.endswith((" ", ".")):
+            errors.append(direct_apply_issue("안전하지 않은 경로", f"공백 또는 마침표로 끝나는 경로는 허용되지 않음: {raw}", field))
+            return ""
+        device_name = part.split(".", 1)[0].upper()
+        if device_name in WINDOWS_RESERVED_FILE_NAMES:
+            errors.append(direct_apply_issue("안전하지 않은 경로", f"Windows 예약 파일 이름은 허용되지 않음: {raw}", field))
+            return ""
+    if len(path.as_posix()) > SKIN_BUNDLE_MAX_MEMBER_NAME_LENGTH:
+        errors.append(
+            direct_apply_issue(
+                "ZIP 경로 한도 초과",
+                f"ZIP 내부 경로가 {SKIN_BUNDLE_MAX_MEMBER_NAME_LENGTH}자를 초과함: {raw}",
+                field,
+            )
+        )
+        return ""
+    if len(path.parts) > SKIN_BUNDLE_MAX_MEMBER_DEPTH:
+        errors.append(
+            direct_apply_issue(
+                "ZIP 경로 한도 초과",
+                f"ZIP 내부 경로 깊이가 {SKIN_BUNDLE_MAX_MEMBER_DEPTH}단계를 초과함: {raw}",
+                field,
+            )
+        )
+        return ""
+    return path.as_posix()
+
+
+def validate_zip_limits(zf: zipfile.ZipFile, errors: list[dict[str, str]]) -> dict[str, str]:
+    infos = zf.infolist()
+    if len(infos) > SKIN_BUNDLE_MAX_MEMBERS:
+        errors.append(
+            direct_apply_issue(
+                "ZIP 한도 초과",
+                f"ZIP 항목 수가 {SKIN_BUNDLE_MAX_MEMBERS}개를 초과함",
+                "zip.members",
+            )
+        )
+
+    total_size = 0
+    member_map: dict[str, str] = {}
+    casefold_member_map: dict[str, str] = {}
+    for info in infos:
+        safe_name = safe_zip_member_name(info.filename, field="zip.members", errors=errors)
+        if safe_name and not info.is_dir():
+            if safe_name in member_map:
+                errors.append(direct_apply_issue("ZIP 경로 중복", f"중복된 ZIP 내부 경로: {safe_name}", info.filename))
+            elif safe_name.casefold() in casefold_member_map:
+                errors.append(
+                    direct_apply_issue(
+                        "ZIP 경로 대소문자 충돌",
+                        f"Windows에서 같은 파일로 해석될 수 있는 ZIP 경로: {casefold_member_map[safe_name.casefold()]} / {safe_name}",
+                        info.filename,
+                    )
+                )
+            else:
+                member_map[safe_name] = info.filename
+                casefold_member_map[safe_name.casefold()] = safe_name
+        file_type = (info.external_attr >> 16) & 0o170000
+        if file_type == 0o120000:
+            errors.append(direct_apply_issue("지원하지 않는 ZIP 항목", f"심볼릭 링크 항목은 허용되지 않음: {info.filename}", info.filename))
+        if info.file_size > SKIN_BUNDLE_MAX_MEMBER_BYTES:
+            errors.append(
+                direct_apply_issue(
+                    "ZIP 한도 초과",
+                    f"{info.filename} 파일이 {SKIN_BUNDLE_MAX_MEMBER_BYTES // (1024 * 1024)}MB를 초과함",
+                    info.filename,
+                )
+            )
+        if info.file_size > 0:
+            if info.compress_size <= 0:
+                errors.append(direct_apply_issue("ZIP 압축 정보 오류", f"{info.filename} 압축 크기가 유효하지 않음", info.filename))
+            elif info.file_size / max(1, info.compress_size) > SKIN_BUNDLE_MAX_COMPRESSION_RATIO:
+                errors.append(
+                    direct_apply_issue(
+                        "ZIP 압축 비율 한도 초과",
+                        f"{info.filename} 압축 해제 비율이 {SKIN_BUNDLE_MAX_COMPRESSION_RATIO}:1을 초과함",
+                        info.filename,
+                    )
+                )
+        total_size += max(0, int(info.file_size))
+
+    if total_size > SKIN_BUNDLE_MAX_TOTAL_BYTES:
+        errors.append(
+            direct_apply_issue(
+                "ZIP 한도 초과",
+                f"압축 해제 기준 총 용량이 {SKIN_BUNDLE_MAX_TOTAL_BYTES // (1024 * 1024)}MB를 초과함",
+                "zip.total_size",
+            )
+        )
+    return member_map
+
+
+def read_zip_json(
+    zf: zipfile.ZipFile,
+    member_map: dict[str, str],
+    member_name: str,
+    errors: list[dict[str, str]],
+    field: str,
+) -> dict[str, Any]:
+    safe_name = safe_zip_member_name(member_name, field=field, errors=errors)
+    if not safe_name:
+        return {}
+    actual_name = member_map.get(safe_name)
+    if actual_name is None:
+        errors.append(direct_apply_issue("파일 누락", f"ZIP에 {safe_name} 파일이 없음", field))
+        return {}
+
+    try:
+        info = zf.getinfo(actual_name)
+        if info.file_size > SKIN_BUNDLE_MAX_JSON_BYTES:
+            errors.append(
+                direct_apply_issue(
+                    "JSON 한도 초과",
+                    f"{safe_name} JSON 파일이 {SKIN_BUNDLE_MAX_JSON_BYTES // 1024}KB를 초과함",
+                    field,
+                )
+            )
+            return {}
+        with zf.open(actual_name) as handle:
+            raw_data = handle.read(SKIN_BUNDLE_MAX_JSON_BYTES + 1)
+        if len(raw_data) > SKIN_BUNDLE_MAX_JSON_BYTES:
+            errors.append(
+                direct_apply_issue(
+                    "JSON 한도 초과",
+                    f"{safe_name} JSON 파일이 {SKIN_BUNDLE_MAX_JSON_BYTES // 1024}KB를 초과함",
+                    field,
+                )
+            )
+            return {}
+        data = json.loads(raw_data.decode("utf-8-sig"), object_pairs_hook=strict_json_object_pairs)
+    except Exception as exc:
+        errors.append(direct_apply_issue("JSON 파싱 실패", f"{safe_name}: {exc}", field))
+        return {}
+
+    if not isinstance(data, dict):
+        errors.append(direct_apply_issue("JSON 구조 오류", f"{safe_name} 최상위 값이 객체가 아님", field))
+        return {}
+    return data
+
+
+def validate_skin_manifest_snapshot(manifest: dict[str, Any], errors: list[dict[str, str]], warnings: list[dict[str, str]]) -> None:
+    schema_path = APP_DIR / "docs" / "skin_pack_schema_v1.json"
+    if not schema_path.exists():
+        warnings.append(
+            direct_apply_issue(
+                "스키마 스냅샷 없음",
+                "docs/skin_pack_schema_v1.json을 찾을 수 없어 내장 검증만 수행함",
+                "schema",
+            )
+        )
+
+    if manifest.get("schema") != SKIN_BUNDLE_SCHEMA:
+        errors.append(
+            direct_apply_issue(
+                "스키마 불일치",
+                f"manifest.schema는 {SKIN_BUNDLE_SCHEMA}이어야 함",
+                "manifest.schema",
+            )
+        )
+    if not isinstance(manifest.get("settings"), dict):
+        errors.append(direct_apply_issue("manifest 오류", "settings 객체가 필요함", "manifest.settings"))
+    elif not str(manifest["settings"].get("preset", "")).strip():
+        errors.append(direct_apply_issue("manifest 오류", "settings.preset이 필요함", "manifest.settings.preset"))
+
+    patch = manifest.get("patch", {})
+    if not isinstance(patch, dict):
+        errors.append(direct_apply_issue("manifest 오류", "patch 객체가 필요함", "manifest.patch"))
+    elif patch.get("schema") != SKIN_PATCH_SCHEMA:
+        errors.append(
+            direct_apply_issue(
+                "패치 스키마 불일치",
+                f"manifest.patch.schema는 {SKIN_PATCH_SCHEMA}이어야 함",
+                "manifest.patch.schema",
+            )
+        )
+
+    contract = manifest.get("contract", {})
+    version = schema_version_value(contract if isinstance(contract, dict) else {}, 0)
+    if version != LAUNCHER_SKIN_CONTRACT_SCHEMA_VERSION:
+        errors.append(
+            direct_apply_issue(
+                "계약 버전 불일치",
+                f"manifest.contract.schemaVersion은 {LAUNCHER_SKIN_CONTRACT_SCHEMA_VERSION}이어야 함",
+                "manifest.contract.schemaVersion",
+            )
+        )
+
+    compatibility = manifest.get("compatibility", {})
+    if compatibility in (None, ""):
+        compatibility = {}
+    if not isinstance(compatibility, dict):
+        errors.append(direct_apply_issue("호환성 정보 오류", "compatibility는 객체여야 함", "manifest.compatibility"))
+        return
+    launcher = compatibility.get("launcher", {})
+    if launcher in (None, ""):
+        launcher = {}
+    if not isinstance(launcher, dict):
+        errors.append(
+            direct_apply_issue(
+                "호환성 정보 오류",
+                "compatibility.launcher는 객체여야 함",
+                "manifest.compatibility.launcher",
+            )
+        )
+        return
+
+    current_version = semantic_version(APP_VERSION)
+    min_raw = launcher.get("minVersion")
+    max_raw = launcher.get("maxVersion")
+    min_version = semantic_version(min_raw) if min_raw not in (None, "") else None
+    max_version = semantic_version(max_raw) if max_raw not in (None, "") else None
+    if min_raw not in (None, "") and min_version is None:
+        errors.append(
+            direct_apply_issue(
+                "호환성 버전 오류",
+                "compatibility.launcher.minVersion은 x.y.z 형식이어야 함",
+                "manifest.compatibility.launcher.minVersion",
+            )
+        )
+    if max_raw not in (None, "") and max_version is None:
+        errors.append(
+            direct_apply_issue(
+                "호환성 버전 오류",
+                "compatibility.launcher.maxVersion은 x.y.z 형식이거나 null이어야 함",
+                "manifest.compatibility.launcher.maxVersion",
+            )
+        )
+    if min_version is not None and max_version is not None and min_version > max_version:
+        errors.append(
+            direct_apply_issue(
+                "호환성 범위 오류",
+                "최소 런처 버전이 최대 런처 버전보다 큼",
+                "manifest.compatibility.launcher",
+            )
+        )
+    if current_version is not None and min_version is not None and current_version < min_version:
+        errors.append(
+            direct_apply_issue(
+                "런처 버전 불일치",
+                f"이 스킨은 런처 {min_raw} 이상이 필요함 (현재 {APP_VERSION})",
+                "manifest.compatibility.launcher.minVersion",
+            )
+        )
+    if current_version is not None and max_version is not None and current_version > max_version:
+        errors.append(
+            direct_apply_issue(
+                "런처 버전 불일치",
+                f"이 스킨은 런처 {max_raw} 이하만 지원함 (현재 {APP_VERSION})",
+                "manifest.compatibility.launcher.maxVersion",
+            )
+        )
+
+
+def validate_skin_patch_for_dry_run(
+    patch: dict[str, Any],
+    member_map: dict[str, str],
+    errors: list[dict[str, str]],
+    warnings: list[dict[str, str]],
+) -> tuple[int, int]:
+    if patch.get("schema") != SKIN_PATCH_SCHEMA:
+        errors.append(
+            direct_apply_issue(
+                "패치 스키마 불일치",
+                f"patch.schema는 {SKIN_PATCH_SCHEMA}이어야 함",
+                "patch.schema",
+            )
+        )
+
+    contract = patch.get("contract", {})
+    version = schema_version_value(contract if isinstance(contract, dict) else {}, 0)
+    if version != LAUNCHER_SKIN_CONTRACT_SCHEMA_VERSION:
+        errors.append(
+            direct_apply_issue(
+                "계약 버전 불일치",
+                f"patch.contract.schemaVersion은 {LAUNCHER_SKIN_CONTRACT_SCHEMA_VERSION}이어야 함",
+                "patch.contract.schemaVersion",
+            )
+        )
+
+    assets = patch.get("assets", {})
+    if not isinstance(assets, dict):
+        errors.append(direct_apply_issue("패치 오류", "assets 객체가 필요함", "patch.assets"))
+        return 0, len(SKIN_BUNDLE_ASSET_KEYS)
+
+    included_count = 0
+    for key in SKIN_BUNDLE_ASSET_KEYS:
+        raw_path = str(assets.get(key, "")).strip()
+        if not raw_path:
+            continue
+        included_count += 1
+        safe_name = safe_zip_member_name(raw_path, field=f"patch.assets.{key}", errors=errors)
+        if safe_name and safe_name not in member_map:
+            errors.append(
+                direct_apply_issue(
+                    "자산 누락",
+                    f"{key} 자산 파일이 ZIP에 없음: {safe_name}",
+                    f"patch.assets.{key}",
+                )
+            )
+
+    settings = patch.get("settings", {})
+    palette = patch.get("palette", {})
+    ui = patch.get("ui", {})
+    if not isinstance(settings, dict):
+        errors.append(direct_apply_issue("패치 오류", "settings 객체가 필요함", "patch.settings"))
+    if not isinstance(palette, dict):
+        warnings.append(direct_apply_issue("패치 구조 확인", "palette가 객체가 아님", "patch.palette"))
+    if not isinstance(ui, dict):
+        warnings.append(direct_apply_issue("패치 구조 확인", "ui가 객체가 아님", "patch.ui"))
+
+    return included_count, len(SKIN_BUNDLE_ASSET_KEYS) - included_count
+
+
+def validate_skin_bundle_archive(
+    zf: zipfile.ZipFile,
+    errors: list[dict[str, str]],
+    warnings: list[dict[str, str]],
+) -> tuple[dict[str, str], dict[str, Any], dict[str, Any], int, int]:
+    member_map = validate_zip_limits(zf, errors)
+    manifest = read_zip_json(zf, member_map, "skin_manifest.json", errors, "manifest")
+    patch: dict[str, Any] = {}
+    included_count = 0
+    removed_count = len(SKIN_BUNDLE_ASSET_KEYS)
+
+    if manifest:
+        validate_skin_manifest_snapshot(manifest, errors, warnings)
+        manifest_patch = manifest.get("patch", {})
+        patch_path = ""
+        if isinstance(manifest_patch, dict):
+            patch_path = str(manifest_patch.get("path", "")).strip()
+        if not patch_path and isinstance(manifest.get("settings"), dict):
+            patch_path = str(manifest["settings"].get("patch_file", "")).strip()
+        patch = read_zip_json(zf, member_map, patch_path, errors, "patch.path") if patch_path else {}
+        if not patch_path:
+            errors.append(direct_apply_issue("패치 경로 없음", "manifest.patch.path가 필요함", "manifest.patch.path"))
+        if patch:
+            included_count, removed_count = validate_skin_patch_for_dry_run(
+                patch,
+                member_map,
+                errors,
+                warnings,
+            )
+            references = collect_apply_references(
+                manifest,
+                patch,
+                errors,
+                set(member_map),
+            )
+            for reference in sorted(references):
+                if reference not in member_map:
+                    errors.append(
+                        direct_apply_issue(
+                            "적용 파일 누락",
+                            f"ZIP에 적용 대상 파일이 없음: {reference}",
+                            reference,
+                        )
+                    )
+
+    return member_map, manifest, patch, included_count, removed_count
+
+
+def skin_dry_run_diff(manifest: dict[str, Any], patch: dict[str, Any], app_dir: Path | None = None) -> list[dict[str, str]]:
+    skin_path = (app_dir or APP_DIR) / "launcher_skin.json"
+    current_exists = skin_path.exists()
+    current = SkinSettings.load(skin_path)
+    settings = manifest.get("settings", {}) if isinstance(manifest.get("settings"), dict) else {}
+    patch_settings = patch.get("settings", {}) if isinstance(patch.get("settings"), dict) else {}
+    patch_palette = patch.get("palette", {}) if isinstance(patch.get("palette"), dict) else {}
+
+    values = {
+        "name": str(patch.get("name") or manifest.get("name") or ""),
+        "settings.preset": str(settings.get("preset") or patch_settings.get("preset") or ""),
+        "settings.background_image": str(settings.get("background_image") or patch_settings.get("background_image") or ""),
+        "settings.patch_file": str(settings.get("patch_file") or ""),
+        "palette.accent": str(patch_palette.get("accent") or settings.get("accent") or patch_settings.get("accent") or ""),
+    }
+    current_values = {
+        "name": "현재 런처 설정",
+        "settings.preset": current.preset,
+        "settings.background_image": current.background_image,
+        "settings.patch_file": current.patch_file,
+        "palette.accent": current.accent,
+    }
+    labels = {
+        "name": "스킨 이름",
+        "settings.preset": "프리셋",
+        "settings.background_image": "배경 이미지",
+        "settings.patch_file": "패치 파일",
+        "palette.accent": "강조 색상",
+    }
+    baseline = "기준 설정 없음" if not current_exists else None
+    return [
+        {
+            "field": field,
+            "label": labels[field],
+            "current": baseline or current_values[field],
+            "next": next_value or "없음",
+        }
+        for field, next_value in values.items()
+    ]
+
+
+def build_skin_dry_run_payload(
+    bundle_path: Path,
+    manifest: dict[str, Any],
+    patch: dict[str, Any],
+    included_count: int,
+    removed_count: int,
+    errors: list[dict[str, str]],
+    warnings: list[dict[str, str]],
+    app_dir: Path | None = None,
+) -> dict[str, Any]:
+    status = "blocked" if errors else "warning" if warnings else "ready"
+    patch_path = ""
+    manifest_patch = manifest.get("patch", {})
+    if isinstance(manifest_patch, dict):
+        patch_path = str(manifest_patch.get("path", "")).strip()
+    if not patch_path and isinstance(manifest.get("settings"), dict):
+        patch_path = str(manifest["settings"].get("patch_file", "")).strip()
+
+    return {
+        "schema": DIRECT_APPLY_SCHEMA,
+        "mode": "real",
+        "status": status,
+        "title": direct_apply_status_label(status),
+        "summary": "dry-run 검증이 완료됨" if not errors else "dry-run 검증에서 차단 항목이 발견됨",
+        "launcher": {
+            "detected": True,
+            "path": str(Path(sys.executable).resolve() if FROZEN else Path(__file__).resolve()),
+            "version": APP_VERSION,
+            "message": "Launcher dry-run completed without writing user data.",
+        },
+        "bundle": {
+            "path": str(bundle_path),
+            "slug": skin_profile_name_from_path(Path(patch_path or bundle_path.stem)),
+            "schema": str(manifest.get("schema", "")),
+            "patchSchema": str(patch.get("schema", "")),
+            "patchPath": patch_path,
+            "includedAssets": included_count,
+            "removedAssets": removed_count,
+        },
+        "compatibility": {
+            "ok": not errors,
+            "launcherSchemaVersion": LAUNCHER_SKIN_CONTRACT_SCHEMA_VERSION,
+            "bundleSchemaVersion": schema_version_value(manifest.get("contract", {}) if isinstance(manifest.get("contract"), dict) else {}, 0),
+            "message": "Bundle is inside the launcher skin contract." if not errors else "Bundle is outside the launcher skin contract.",
+        },
+        "diff": skin_dry_run_diff(manifest, patch, app_dir),
+        "backupPlan": {
+            "required": True,
+            "target": "launcher_skin.json",
+            "willWrite": False,
+            "message": "dry-run은 읽기 전용입니다. apply 단계에서만 백업 후 쓰기를 수행합니다.",
+        },
+        "reload": {
+            "mode": "restart-required",
+            "message": "현재 dry-run은 재시작 필요 안내를 기본값으로 반환합니다.",
+        },
+        "actions": {
+            "dryRunAvailable": True,
+            "applyAvailable": not errors,
+            "exportZipAvailable": True,
+        },
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def direct_apply_cli_app_dir() -> Path:
+    override = os.environ.get("PCCAFE_LAUNCHER_APP_DIR", "").strip()
+    if not override:
+        return APP_DIR
+    return Path(override).expanduser().resolve()
+
+
+def skin_bundle_patch_reference(manifest: dict[str, Any]) -> str:
+    manifest_patch = manifest.get("patch", {})
+    if isinstance(manifest_patch, dict):
+        patch_path = str(manifest_patch.get("path", "")).strip()
+        if patch_path:
+            return patch_path
+    settings = manifest.get("settings", {})
+    if isinstance(settings, dict):
+        return str(settings.get("patch_file", "")).strip()
+    return ""
+
+
+def collect_apply_references(
+    manifest: dict[str, Any],
+    patch: dict[str, Any],
+    errors: list[dict[str, str]],
+    available_members: set[str] | None = None,
+) -> set[str]:
+    references: set[str] = set()
+    casefold_references: dict[str, str] = {}
+
+    def add_reference(value: Any, field: str, *, required: bool = False) -> None:
+        raw = str(value or "").strip()
+        if not raw:
+            if required:
+                errors.append(direct_apply_issue("적용 경로 없음", f"{field} 경로가 필요함", field))
+            return
+        safe_name = safe_zip_member_name(raw, field=field, errors=errors)
+        if not safe_name:
+            return
+        if not safe_name.startswith("skins/"):
+            errors.append(direct_apply_issue("적용 경로 오류", f"{field}는 skins/ 내부 경로여야 함: {safe_name}", field))
+            return
+        folded = safe_name.casefold()
+        if folded in casefold_references and casefold_references[folded] != safe_name:
+            errors.append(
+                direct_apply_issue(
+                    "적용 경로 대소문자 충돌",
+                    f"Windows에서 같은 파일로 해석될 수 있는 적용 경로: {casefold_references[folded]} / {safe_name}",
+                    field,
+                )
+            )
+            return
+        casefold_references[folded] = safe_name
+        references.add(safe_name)
+
+    settings = manifest.get("settings", {}) if isinstance(manifest.get("settings"), dict) else {}
+    patch_settings = patch.get("settings", {}) if isinstance(patch.get("settings"), dict) else {}
+    manifest_assets = manifest.get("assets", {}) if isinstance(manifest.get("assets"), dict) else {}
+    manifest_files = manifest_assets.get("files", {}) if isinstance(manifest_assets.get("files"), dict) else {}
+    required_assets = manifest_assets.get("required", [])
+    patch_assets = patch.get("assets", {}) if isinstance(patch.get("assets"), dict) else {}
+
+    add_reference(skin_bundle_patch_reference(manifest), "manifest.patch.path", required=True)
+    add_reference(settings.get("background_image"), "manifest.settings.background_image")
+    add_reference(patch_settings.get("background_image"), "patch.settings.background_image")
+
+    required_keys: set[str] = set()
+    if not isinstance(required_assets, list):
+        errors.append(
+            direct_apply_issue(
+                "필수 자산 목록 오류",
+                "manifest.assets.required는 문자열 배열이어야 함",
+                "manifest.assets.required",
+            )
+        )
+    else:
+        for index, value in enumerate(required_assets):
+            if not isinstance(value, str) or not value.strip():
+                errors.append(
+                    direct_apply_issue(
+                        "필수 자산 목록 오류",
+                        "manifest.assets.required에는 비어 있지 않은 문자열만 허용됨",
+                        f"manifest.assets.required.{index}",
+                    )
+                )
+                continue
+            required_keys.add(value.strip())
+
+    for key in sorted(required_keys):
+        if key not in manifest_files or not str(manifest_files.get(key) or "").strip():
+            errors.append(
+                direct_apply_issue(
+                    "필수 자산 매핑 누락",
+                    f"필수 자산 키에 대응하는 파일 경로가 없음: {key}",
+                    f"manifest.assets.files.{key}",
+                )
+            )
+
+    for key, value in manifest_files.items():
+        field = f"manifest.assets.files.{key}"
+        raw = str(value or "").strip()
+        if not raw:
+            if key in required_keys:
+                add_reference(raw, field, required=True)
+            continue
+        validation_errors: list[dict[str, str]] = []
+        safe_name = safe_zip_member_name(raw, field=field, errors=validation_errors)
+        errors.extend(validation_errors)
+        if not safe_name:
+            continue
+        if key in required_keys or available_members is None or safe_name in available_members:
+            add_reference(raw, field, required=key in required_keys)
+    for key, value in patch_assets.items():
+        add_reference(value, f"patch.assets.{key}")
+    return references
+
+
+def ensure_app_child_path(app_dir: Path, relative: str) -> Path:
+    target_root = app_dir.resolve()
+    destination = app_dir.joinpath(*PurePosixPath(relative).parts)
+    resolved = destination.resolve()
+    if resolved != target_root and target_root not in resolved.parents:
+        raise ValueError(f"Unsafe apply path: {relative}")
+    return destination
+
+
+def atomic_write_json(path: Path, data: dict[str, Any], token: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_name(f".{path.name}.{token}.tmp")
+    try:
+        with temp_path.open("w", encoding="utf-8", newline="\n") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    except Exception:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def prune_skin_backups(app_dir: Path) -> None:
+    backup_root = app_dir / SKIN_APPLY_BACKUP_DIR_NAME
+    if not backup_root.exists():
+        return
+    backups = [path for path in backup_root.iterdir() if path.is_dir()]
+    backups.sort(key=lambda path: path.stat().st_mtime, reverse=True)
+    for old_backup in backups[SKIN_APPLY_BACKUP_RETENTION:]:
+        shutil.rmtree(old_backup, ignore_errors=True)
+
+
+def process_is_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if WINDOWS:
+        process_query_limited_information = 0x1000
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+        open_process.restype = ctypes.c_void_p
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = (ctypes.c_void_p,)
+        close_handle.restype = ctypes.c_int
+        handle = open_process(process_query_limited_information, False, pid)
+        if handle:
+            close_handle(handle)
+            return True
+        return ctypes.get_last_error() == 5
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def skin_operation_lock_is_stale(lock_path: Path) -> bool:
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            pid = int(data.get("pid", 0))
+            if pid > 0:
+                return not process_is_running(pid)
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        pass
+    try:
+        age = datetime.now().timestamp() - lock_path.stat().st_mtime
+    except OSError:
+        return False
+    return age > SKIN_OPERATION_LOCK_STALE_SECONDS
+
+
+def acquire_skin_operation_lock(app_dir: Path, operation: str) -> Path:
+    app_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = app_dir / SKIN_OPERATION_LOCK_NAME
+    payload = {
+        "operation": operation,
+        "pid": os.getpid(),
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+    for _attempt in range(2):
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            if skin_operation_lock_is_stale(lock_path):
+                try:
+                    lock_path.unlink()
+                    continue
+                except OSError:
+                    pass
+            raise RuntimeError("다른 스킨 적용/복구 작업이 진행 중입니다. 잠시 후 다시 시도하세요.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, indent=2)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            try:
+                lock_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+        return lock_path
+    raise RuntimeError("스킨 작업 잠금 파일을 만들 수 없습니다.")
+
+
+def release_skin_operation_lock(lock_path: Path | None) -> None:
+    if lock_path is None:
+        return
+    try:
+        data = json.loads(lock_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("pid") != os.getpid():
+            return
+    except Exception:
+        return
+    try:
+        lock_path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+
+def load_existing_skin_settings(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def build_apply_settings(manifest: dict[str, Any], patch: dict[str, Any], existing: dict[str, Any]) -> dict[str, Any]:
+    settings: dict[str, Any] = {}
+    manifest_settings = manifest.get("settings", {})
+    patch_settings = patch.get("settings", {})
+    if isinstance(manifest_settings, dict):
+        settings.update(manifest_settings)
+    if isinstance(patch_settings, dict):
+        settings.update(patch_settings)
+    settings["patch_file"] = skin_bundle_patch_reference(manifest)
+
+    updated = dict(existing)
+    updated.update(settings)
+    for key in SKIN_APPLY_PRESERVED_SETTING_KEYS:
+        if key in existing:
+            updated[key] = existing[key]
+    updated[SCHEMA_VERSION_KEY] = SKIN_SETTINGS_SCHEMA_VERSION
+    return updated
+
+
+def apply_validated_skin_bundle(
+    zf: zipfile.ZipFile,
+    member_map: dict[str, str],
+    manifest: dict[str, Any],
+    patch: dict[str, Any],
+    app_dir: Path,
+) -> dict[str, Any]:
+    errors: list[dict[str, str]] = []
+    references = collect_apply_references(manifest, patch, errors, set(member_map))
+    if errors:
+        raise ValueError("; ".join(item["message"] for item in errors))
+
+    missing = sorted(reference for reference in references if reference not in member_map)
+    if missing:
+        raise FileNotFoundError("Missing referenced skin files: " + ", ".join(missing))
+
+    app_dir.mkdir(parents=True, exist_ok=True)
+    token = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8]
+    backup_dir = app_dir / SKIN_APPLY_BACKUP_DIR_NAME / token
+    backup_files_dir = backup_dir / "files"
+    temp_extract_dir = app_dir / f".skin_apply_{token}"
+    skin_path = app_dir / "launcher_skin.json"
+    existing = load_existing_skin_settings(skin_path)
+    written_files: list[str] = []
+    backed_up_files: list[str] = []
+    backup_file_hashes: dict[str, str] = {}
+    preexisting_references: set[str] = set()
+
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    json_backup_hash = ""
+    if skin_path.exists():
+        json_backup = backup_dir / "launcher_skin.json"
+        shutil.copy2(skin_path, json_backup)
+        json_backup_hash = file_sha256(json_backup)
+
+    try:
+        for reference in sorted(references):
+            destination = ensure_app_child_path(app_dir, reference)
+            if destination.exists():
+                preexisting_references.add(reference)
+                backup_destination = backup_files_dir.joinpath(*PurePosixPath(reference).parts)
+                backup_destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(destination, backup_destination)
+                backed_up_files.append(reference)
+                backup_file_hashes[reference] = file_sha256(backup_destination)
+
+            temp_destination = temp_extract_dir.joinpath(*PurePosixPath(reference).parts)
+            temp_destination.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(member_map[reference]) as source, temp_destination.open("wb") as output:
+                shutil.copyfileobj(source, output)
+
+        for reference in sorted(references):
+            temp_destination = temp_extract_dir.joinpath(*PurePosixPath(reference).parts)
+            destination = ensure_app_child_path(app_dir, reference)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(temp_destination, destination)
+            written_files.append(reference)
+
+        updated_settings = build_apply_settings(manifest, patch, existing)
+        atomic_write_json(skin_path, updated_settings, token)
+        written_file_hashes = {
+            reference: file_sha256(ensure_app_child_path(app_dir, reference))
+            for reference in written_files
+            if ensure_app_child_path(app_dir, reference).exists()
+        }
+        metadata = {
+            "token": token,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "skin_path": str(skin_path),
+            "written_files": written_files,
+            "backed_up_files": backed_up_files,
+            "written_file_hashes": written_file_hashes,
+            "backup_file_hashes": backup_file_hashes,
+            "json_backup": str(backup_dir / "launcher_skin.json") if (backup_dir / "launcher_skin.json").exists() else "",
+            "json_backup_hash": json_backup_hash,
+        }
+        atomic_write_json(backup_dir / "metadata.json", metadata, token)
+        prune_skin_backups(app_dir)
+        return {
+            "token": token,
+            "backup_dir": backup_dir,
+            "skin_path": skin_path,
+            "written_files": written_files,
+            "backed_up_files": backed_up_files,
+        }
+    except Exception as apply_error:
+        rollback_errors: list[str] = []
+        json_backup = backup_dir / "launcher_skin.json"
+        try:
+            if json_backup.exists():
+                shutil.copy2(json_backup, skin_path)
+            elif skin_path.exists():
+                skin_path.unlink()
+        except Exception as exc:
+            rollback_errors.append(f"launcher_skin.json: {exc}")
+
+        for reference in reversed(written_files):
+            destination = ensure_app_child_path(app_dir, reference)
+            backup_destination = backup_files_dir.joinpath(*PurePosixPath(reference).parts)
+            try:
+                if reference in preexisting_references and backup_destination.exists():
+                    shutil.copy2(backup_destination, destination)
+                elif destination.exists():
+                    destination.unlink()
+            except Exception as exc:
+                rollback_errors.append(f"{reference}: {exc}")
+
+        if rollback_errors:
+            details = "; ".join(rollback_errors)
+            raise RuntimeError(f"Skin apply failed and rollback was incomplete: {details}") from apply_error
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        raise
+    finally:
+        shutil.rmtree(temp_extract_dir, ignore_errors=True)
+
+
+def safe_skin_backup_token(token: str, errors: list[dict[str, str]]) -> str:
+    value = str(token or "").strip()
+    if not value:
+        errors.append(direct_apply_issue("롤백 토큰 없음", "--restore-skin에는 백업 토큰이 필요합니다.", "cli"))
+        return ""
+    if not SKIN_APPLY_BACKUP_TOKEN_RE.match(value):
+        errors.append(direct_apply_issue("롤백 토큰 오류", "허용된 백업 토큰 형식이 아닙니다.", "token"))
+        return ""
+    return value
+
+
+def resolve_skin_backup_dir(app_dir: Path, token: str, errors: list[dict[str, str]]) -> Path | None:
+    safe_token = safe_skin_backup_token(token, errors)
+    if not safe_token:
+        return None
+    backup_root = (app_dir / SKIN_APPLY_BACKUP_DIR_NAME).resolve()
+    backup_dir = (backup_root / safe_token).resolve()
+    if backup_dir != backup_root and backup_root not in backup_dir.parents:
+        errors.append(direct_apply_issue("롤백 경로 오류", "백업 폴더가 런처 백업 범위를 벗어났습니다.", "token"))
+        return None
+    if not backup_dir.exists() or not backup_dir.is_dir():
+        errors.append(direct_apply_issue("백업 없음", f"백업 토큰을 찾을 수 없습니다: {safe_token}", "token"))
+        return None
+    return backup_dir
+
+
+def load_skin_backup_metadata(backup_dir: Path, errors: list[dict[str, str]]) -> dict[str, Any]:
+    metadata_path = backup_dir / "metadata.json"
+    if not metadata_path.exists():
+        errors.append(direct_apply_issue("백업 메타데이터 없음", "metadata.json을 찾을 수 없습니다.", "metadata"))
+        return {}
+    try:
+        data = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        errors.append(direct_apply_issue("백업 메타데이터 오류", str(exc), "metadata"))
+        return {}
+    if not isinstance(data, dict):
+        errors.append(direct_apply_issue("백업 메타데이터 오류", "metadata.json 최상위 값이 객체가 아닙니다.", "metadata"))
+        return {}
+    return data
+
+
+def validated_skin_references(values: list[Any], errors: list[dict[str, str]], field: str) -> set[str]:
+    references: set[str] = set()
+    casefold_references: dict[str, str] = {}
+    for value in values:
+        safe_name = safe_zip_member_name(str(value or ""), field=field, errors=errors)
+        if not safe_name:
+            continue
+        if not safe_name.startswith("skins/"):
+            errors.append(direct_apply_issue("복구 경로 오류", f"{field}는 skins/ 내부 경로여야 합니다: {safe_name}", field))
+            continue
+        folded = safe_name.casefold()
+        if folded in casefold_references and casefold_references[folded] != safe_name:
+            errors.append(
+                direct_apply_issue(
+                    "복구 경로 대소문자 충돌",
+                    f"Windows에서 같은 파일로 해석될 수 있는 복구 경로: {casefold_references[folded]} / {safe_name}",
+                    field,
+                )
+            )
+            continue
+        casefold_references[folded] = safe_name
+        references.add(safe_name)
+    return references
+
+
+def validate_skin_backup_contents(
+    backup_dir: Path,
+    backed_up_references: set[str],
+    backup_file_hashes: dict[str, Any],
+    json_backup_declared: bool,
+    json_backup_hash: str,
+    errors: list[dict[str, str]],
+) -> None:
+    sha256_pattern = re.compile(r"^[0-9a-f]{64}$")
+    for reference in sorted(backed_up_references):
+        backup_path = backup_dir / "files" / Path(*PurePosixPath(reference).parts)
+        expected_hash = str(backup_file_hashes.get(reference, "") or "").lower()
+        if not sha256_pattern.fullmatch(expected_hash):
+            errors.append(
+                direct_apply_issue(
+                    "백업 해시 누락",
+                    f"백업 파일의 SHA-256이 유효하지 않음: {reference}",
+                    f"metadata.backup_file_hashes.{reference}",
+                )
+            )
+            continue
+        if backup_path.is_symlink() or not backup_path.is_file():
+            errors.append(direct_apply_issue("백업 파일 누락", f"복구할 백업 파일이 없음: {reference}", reference))
+            continue
+        if file_sha256(backup_path).lower() != expected_hash:
+            errors.append(direct_apply_issue("백업 파일 변조됨", f"백업 파일의 SHA-256이 일치하지 않음: {reference}", reference))
+
+    json_backup = backup_dir / "launcher_skin.json"
+    normalized_json_hash = str(json_backup_hash or "").lower()
+    if json_backup_declared:
+        if not sha256_pattern.fullmatch(normalized_json_hash):
+            errors.append(
+                direct_apply_issue(
+                    "JSON 백업 해시 누락",
+                    "launcher_skin.json 백업의 SHA-256이 유효하지 않음",
+                    "metadata.json_backup_hash",
+                )
+            )
+        elif json_backup.is_symlink() or not json_backup.is_file():
+            errors.append(direct_apply_issue("JSON 백업 누락", "launcher_skin.json 백업 파일이 없음", "metadata.json_backup"))
+        elif file_sha256(json_backup).lower() != normalized_json_hash:
+            errors.append(
+                direct_apply_issue(
+                    "JSON 백업 변조됨",
+                    "launcher_skin.json 백업의 SHA-256이 일치하지 않음",
+                    "metadata.json_backup_hash",
+                )
+            )
+    elif json_backup.exists() or normalized_json_hash:
+        errors.append(
+            direct_apply_issue(
+                "JSON 백업 메타데이터 불일치",
+                "launcher_skin.json 백업 선언과 실제 파일이 일치하지 않음",
+                "metadata.json_backup",
+            )
+        )
+
+
+def backup_current_skin_state(
+    app_dir: Path,
+    references: set[str],
+    *,
+    operation: str,
+    source_token: str = "",
+) -> dict[str, Any]:
+    token = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8]
+    backup_dir = app_dir / SKIN_APPLY_BACKUP_DIR_NAME / token
+    backup_files_dir = backup_dir / "files"
+    skin_path = app_dir / "launcher_skin.json"
+    backed_up_files: list[str] = []
+    written_file_hashes: dict[str, str] = {}
+    backup_file_hashes: dict[str, str] = {}
+
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    json_backup_hash = ""
+    if skin_path.exists():
+        json_backup = backup_dir / "launcher_skin.json"
+        shutil.copy2(skin_path, json_backup)
+        json_backup_hash = file_sha256(json_backup)
+
+    for reference in sorted(references):
+        destination = ensure_app_child_path(app_dir, reference)
+        if not destination.exists():
+            continue
+        backup_destination = backup_files_dir.joinpath(*PurePosixPath(reference).parts)
+        backup_destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(destination, backup_destination)
+        backed_up_files.append(reference)
+        written_file_hashes[reference] = file_sha256(destination)
+        backup_file_hashes[reference] = file_sha256(backup_destination)
+
+    metadata = {
+        "token": token,
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "operation": operation,
+        "source_token": source_token,
+        "skin_path": str(skin_path),
+        "written_files": sorted(references),
+        "backed_up_files": backed_up_files,
+        "written_file_hashes": written_file_hashes,
+        "backup_file_hashes": backup_file_hashes,
+        "json_backup": str(backup_dir / "launcher_skin.json") if (backup_dir / "launcher_skin.json").exists() else "",
+        "json_backup_hash": json_backup_hash,
+    }
+    atomic_write_json(backup_dir / "metadata.json", metadata, token)
+    return {
+        "token": token,
+        "backup_dir": backup_dir,
+        "skin_path": skin_path,
+        "backed_up_files": backed_up_files,
+    }
+
+
+def validate_restore_current_state(
+    app_dir: Path,
+    backup_dir: Path,
+    references: set[str],
+    backed_up_references: set[str],
+    written_file_hashes: dict[str, Any],
+    errors: list[dict[str, str]],
+) -> None:
+    for reference in sorted(references):
+        destination = ensure_app_child_path(app_dir, reference)
+        backup_destination = backup_dir / "files" / Path(*PurePosixPath(reference).parts)
+        if reference in backed_up_references and backup_destination.is_symlink():
+            errors.append(direct_apply_issue("백업 파일 오류", f"심볼릭 링크 백업 파일은 복구하지 않습니다: {reference}", reference))
+            continue
+        if destination.is_symlink():
+            errors.append(direct_apply_issue("복구 대상 오류", f"심볼릭 링크는 복구 대상으로 처리하지 않습니다: {reference}", reference))
+            continue
+        if not destination.exists():
+            continue
+        if not destination.is_file():
+            errors.append(direct_apply_issue("복구 대상 오류", f"파일이 아닌 경로는 복구 대상으로 처리하지 않습니다: {reference}", reference))
+            continue
+
+        current_hash = file_sha256(destination)
+        applied_hash = str(written_file_hashes.get(reference, "") or "")
+        if applied_hash and current_hash == applied_hash:
+            continue
+
+        if reference in backed_up_references and backup_destination.exists() and current_hash == file_sha256(backup_destination):
+            continue
+
+        errors.append(
+            direct_apply_issue(
+                "복구 대상 변경됨",
+                f"적용 후 사용자가 수정했을 가능성이 있어 자동 복구를 차단합니다: {reference}",
+                reference,
+            )
+        )
+
+
+def restore_skin_backup(token: str, app_dir: Path) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    errors: list[dict[str, str]] = []
+    backup_dir = resolve_skin_backup_dir(app_dir, token, errors)
+    if backup_dir is None:
+        return None, errors
+
+    metadata = load_skin_backup_metadata(backup_dir, errors)
+    if errors:
+        return None, errors
+
+    written_files = metadata.get("written_files", [])
+    backed_up_files = metadata.get("backed_up_files", [])
+    if not isinstance(written_files, list):
+        errors.append(direct_apply_issue("백업 메타데이터 오류", "written_files는 배열이어야 합니다.", "metadata.written_files"))
+        written_files = []
+    if not isinstance(backed_up_files, list):
+        errors.append(direct_apply_issue("백업 메타데이터 오류", "backed_up_files는 배열이어야 합니다.", "metadata.backed_up_files"))
+        backed_up_files = []
+    written_file_hashes = metadata.get("written_file_hashes", {})
+    if not isinstance(written_file_hashes, dict):
+        errors.append(direct_apply_issue("백업 메타데이터 오류", "written_file_hashes는 객체여야 합니다.", "metadata.written_file_hashes"))
+        written_file_hashes = {}
+    backup_file_hashes = metadata.get("backup_file_hashes", {})
+    if not isinstance(backup_file_hashes, dict):
+        errors.append(direct_apply_issue("백업 메타데이터 오류", "backup_file_hashes는 객체여야 합니다.", "metadata.backup_file_hashes"))
+        backup_file_hashes = {}
+    json_backup_declared = bool(str(metadata.get("json_backup", "") or "").strip())
+    json_backup_hash = str(metadata.get("json_backup_hash", "") or "")
+
+    restore_references = validated_skin_references(
+        [*written_files, *backed_up_files],
+        errors,
+        "metadata.files",
+    )
+    backed_up_reference_set = validated_skin_references(backed_up_files, errors, "metadata.backed_up_files")
+    if errors:
+        return None, errors
+
+    validate_skin_backup_contents(
+        backup_dir,
+        backed_up_reference_set,
+        backup_file_hashes,
+        json_backup_declared,
+        json_backup_hash,
+        errors,
+    )
+    if errors:
+        return None, errors
+
+    validate_restore_current_state(
+        app_dir,
+        backup_dir,
+        restore_references,
+        backed_up_reference_set,
+        written_file_hashes,
+        errors,
+    )
+    if errors:
+        return None, errors
+
+    app_dir.mkdir(parents=True, exist_ok=True)
+    pre_restore_backup = backup_current_skin_state(
+        app_dir,
+        restore_references,
+        operation="restore-preimage",
+        source_token=str(token),
+    )
+    skin_path = app_dir / "launcher_skin.json"
+    restored_files: list[str] = []
+    deleted_files: list[str] = []
+    json_backup = backup_dir / "launcher_skin.json"
+
+    try:
+        if json_backup.exists():
+            shutil.copy2(json_backup, skin_path)
+        elif skin_path.exists():
+            skin_path.unlink()
+
+        for reference in sorted(restore_references):
+            destination = ensure_app_child_path(app_dir, reference)
+            backup_destination = backup_dir / "files" / Path(*PurePosixPath(reference).parts)
+            if reference in backed_up_reference_set and backup_destination.exists():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(backup_destination, destination)
+                restored_files.append(reference)
+            elif destination.exists():
+                destination.unlink()
+                deleted_files.append(reference)
+        prune_skin_backups(app_dir)
+    except Exception:
+        preimage_dir = pre_restore_backup["backup_dir"]
+        preimage_json = preimage_dir / "launcher_skin.json"
+        if preimage_json.exists():
+            shutil.copy2(preimage_json, skin_path)
+        elif skin_path.exists():
+            skin_path.unlink()
+        for reference in sorted(restore_references):
+            destination = ensure_app_child_path(app_dir, reference)
+            preimage_file = preimage_dir / "files" / Path(*PurePosixPath(reference).parts)
+            try:
+                if preimage_file.exists():
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(preimage_file, destination)
+                elif destination.exists():
+                    destination.unlink()
+            except Exception:
+                pass
+        raise
+
+    return {
+        "token": str(token),
+        "backup_dir": backup_dir,
+        "pre_restore_backup": pre_restore_backup,
+        "skin_path": skin_path,
+        "restored_files": restored_files,
+        "deleted_files": deleted_files,
+    }, errors
+
+
+def build_skin_restore_payload(
+    token: str,
+    app_dir: Path,
+    errors: list[dict[str, str]],
+    restore_result: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    status = "blocked" if errors else "ready"
+    payload = {
+        "schema": DIRECT_APPLY_SCHEMA,
+        "mode": "real",
+        "status": status,
+        "title": direct_apply_status_label(status),
+        "summary": "스킨 복구 완료" if not errors else "스킨 복구 차단",
+        "launcher": {
+            "detected": True,
+            "path": str(Path(__file__).resolve()),
+            "version": APP_VERSION,
+            "message": "Launcher restore command completed.",
+        },
+        "bundle": {
+            "path": "",
+            "slug": "restore",
+            "schema": "",
+            "patchSchema": "",
+            "patchPath": "",
+            "includedAssets": 0,
+            "removedAssets": 0,
+        },
+        "compatibility": {
+            "ok": not errors,
+            "launcherSchemaVersion": LAUNCHER_SKIN_CONTRACT_SCHEMA_VERSION,
+            "bundleSchemaVersion": LAUNCHER_SKIN_CONTRACT_SCHEMA_VERSION,
+            "message": "Backup token is restorable." if not errors else "Backup token could not be restored.",
+        },
+        "diff": [],
+        "backupPlan": {
+            "required": True,
+            "target": "launcher_skin.json",
+            "willWrite": not errors,
+            "message": "복구 전 현재 상태를 새 백업으로 보존합니다.",
+        },
+        "reload": {
+            "mode": "restart-required",
+            "message": "실행 중인 런처를 다시 열어 복구된 스킨을 확인하세요.",
+        },
+        "actions": {
+            "dryRunAvailable": True,
+            "applyAvailable": False,
+            "restoreAvailable": not errors,
+            "exportZipAvailable": True,
+        },
+        "errors": errors,
+        "warnings": [],
+        "restored": bool(restore_result and not errors),
+        "restore": {
+            "sourceToken": token,
+            "filesRestored": len(restore_result["restored_files"]) if restore_result else 0,
+            "filesDeleted": len(restore_result["deleted_files"]) if restore_result else 0,
+        },
+        "backup": {
+            "created": bool(restore_result),
+            "path": str(restore_result["pre_restore_backup"]["backup_dir"]) if restore_result else "",
+            "skinSettingsPath": str(app_dir / "launcher_skin.json"),
+            "filesBackedUp": len(restore_result["pre_restore_backup"]["backed_up_files"]) if restore_result else 0,
+        },
+        "rollback": {
+            "available": bool(restore_result),
+            "token": restore_result["pre_restore_backup"]["token"] if restore_result else "",
+            "message": "복구 직전 상태로 되돌리려면 이 새 토큰을 사용할 수 있습니다." if restore_result else "",
+        },
+    }
+    return payload
+
+
+def run_skin_dry_run(bundle_arg: str, app_dir: Path | None = None) -> int:
+    errors: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
+    bundle_path = Path(bundle_arg).expanduser()
+    if not bundle_path.is_absolute():
+        bundle_path = (Path.cwd() / bundle_path).resolve()
+    else:
+        bundle_path = bundle_path.resolve()
+
+    manifest: dict[str, Any] = {}
+    patch: dict[str, Any] = {}
+    included_count = 0
+    removed_count = len(SKIN_BUNDLE_ASSET_KEYS)
+
+    if not bundle_path.exists() or not bundle_path.is_file():
+        errors.append(direct_apply_issue("파일 없음", f"스킨 번들을 찾을 수 없음: {bundle_path}", "bundle.path"))
+    else:
+        try:
+            with zipfile.ZipFile(bundle_path) as zf:
+                _member_map, manifest, patch, included_count, removed_count = validate_skin_bundle_archive(
+                    zf,
+                    errors,
+                    warnings,
+                )
+        except zipfile.BadZipFile:
+            errors.append(direct_apply_issue("ZIP 오류", "유효한 ZIP 파일이 아님", "bundle.path"))
+        except Exception as exc:
+            errors.append(direct_apply_issue("dry-run 오류", str(exc), "bundle.path"))
+
+    payload = build_skin_dry_run_payload(
+        bundle_path,
+        manifest,
+        patch,
+        included_count,
+        removed_count,
+        errors,
+        warnings,
+        app_dir,
+    )
+    direct_apply_json_response(payload)
+    return 1 if errors else 0
+
+
+def run_skin_apply(bundle_arg: str, app_dir: Path | None = None) -> int:
+    errors: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
+    bundle_path = Path(bundle_arg).expanduser()
+    target_app_dir = app_dir or APP_DIR
+    if not bundle_path.is_absolute():
+        bundle_path = (Path.cwd() / bundle_path).resolve()
+    else:
+        bundle_path = bundle_path.resolve()
+
+    manifest: dict[str, Any] = {}
+    patch: dict[str, Any] = {}
+    included_count = 0
+    removed_count = len(SKIN_BUNDLE_ASSET_KEYS)
+    apply_result: dict[str, Any] | None = None
+    lock_path: Path | None = None
+
+    if not bundle_path.exists() or not bundle_path.is_file():
+        errors.append(direct_apply_issue("파일 없음", f"스킨 번들을 찾을 수 없음: {bundle_path}", "bundle.path"))
+    else:
+        try:
+            with zipfile.ZipFile(bundle_path) as zf:
+                member_map, manifest, patch, included_count, removed_count = validate_skin_bundle_archive(
+                    zf,
+                    errors,
+                    warnings,
+                )
+                if not errors:
+                    lock_path = acquire_skin_operation_lock(target_app_dir, "apply")
+                    apply_result = apply_validated_skin_bundle(
+                        zf,
+                        member_map,
+                        manifest,
+                        patch,
+                        target_app_dir,
+                    )
+        except zipfile.BadZipFile:
+            errors.append(direct_apply_issue("ZIP 오류", "유효한 ZIP 파일이 아님", "bundle.path"))
+        except Exception as exc:
+            errors.append(direct_apply_issue("apply 오류", str(exc), "apply"))
+        finally:
+            release_skin_operation_lock(lock_path)
+
+    payload = build_skin_dry_run_payload(
+        bundle_path,
+        manifest,
+        patch,
+        included_count,
+        removed_count,
+        errors,
+        warnings,
+        target_app_dir,
+    )
+    payload["applied"] = bool(apply_result and not errors)
+    payload["actions"]["applyAvailable"] = not errors
+    if apply_result and not errors:
+        payload["summary"] = "스킨 적용이 완료됨"
+        payload["install"] = {
+            "targetDir": str(target_app_dir),
+            "filesWritten": len(apply_result["written_files"]),
+            "filesBackedUp": len(apply_result["backed_up_files"]),
+            "writtenFiles": apply_result["written_files"],
+        }
+        payload["backup"] = {
+            "created": True,
+            "path": str(apply_result["backup_dir"]),
+            "skinSettingsPath": str(apply_result["skin_path"]),
+            "filesBackedUp": len(apply_result["backed_up_files"]),
+        }
+        payload["rollback"] = {
+            "available": True,
+            "token": apply_result["token"],
+            "message": "이 토큰으로 --restore-skin 복구를 실행할 수 있습니다.",
+        }
+        payload["reload"] = {
+            "mode": "restart-required",
+            "message": "실행 중인 런처는 재시작 후 새 스킨을 확실히 반영합니다.",
+        }
+    else:
+        payload["backup"] = {
+            "created": False,
+            "path": "",
+            "skinSettingsPath": str(target_app_dir / "launcher_skin.json"),
+            "filesBackedUp": 0,
+        }
+        payload["rollback"] = {
+            "available": False,
+            "token": "",
+            "message": "적용이 완료되지 않아 롤백 토큰이 없습니다.",
+        }
+
+    direct_apply_json_response(payload)
+    return 1 if errors else 0
+
+
+def run_skin_restore(token_arg: str, app_dir: Path | None = None) -> int:
+    target_app_dir = app_dir or APP_DIR
+    restore_result: dict[str, Any] | None = None
+    errors: list[dict[str, str]] = []
+    lock_path: Path | None = None
+    try:
+        lock_path = acquire_skin_operation_lock(target_app_dir, "restore")
+        restore_result, errors = restore_skin_backup(token_arg, target_app_dir)
+    except Exception as exc:
+        errors.append(direct_apply_issue("복구 오류", str(exc), "restore"))
+    finally:
+        release_skin_operation_lock(lock_path)
+
+    payload = build_skin_restore_payload(token_arg, target_app_dir, errors, restore_result)
+    direct_apply_json_response(payload)
+    return 1 if errors else 0
+
+
+def handle_direct_apply_cli(args: list[str]) -> int | None:
+    if "--restore-skin" in args:
+        index = args.index("--restore-skin")
+        if index + 1 >= len(args):
+            errors = [direct_apply_issue("인자 누락", "--restore-skin에는 백업 토큰이 필요합니다.", "cli")]
+            payload = build_skin_restore_payload("", direct_apply_cli_app_dir(), errors, None)
+            direct_apply_json_response(payload)
+            return 2
+        return run_skin_restore(args[index + 1], direct_apply_cli_app_dir())
+
+    if "--apply-skin" in args:
+        index = args.index("--apply-skin")
+        if index + 1 >= len(args):
+            errors = [direct_apply_issue("인자 누락", "--apply-skin에는 ZIP 경로가 필요합니다.", "cli")]
+            payload = build_skin_dry_run_payload(
+                Path(""),
+                {},
+                {},
+                0,
+                len(SKIN_BUNDLE_ASSET_KEYS),
+                errors,
+                [],
+                direct_apply_cli_app_dir(),
+            )
+            payload["applied"] = False
+            direct_apply_json_response(payload)
+            return 2
+        return run_skin_apply(args[index + 1], direct_apply_cli_app_dir())
+
+    if "--dry-run-skin" not in args:
+        return None
+
+    index = args.index("--dry-run-skin")
+    if index + 1 >= len(args):
+        errors = [direct_apply_issue("인자 누락", "--dry-run-skin에는 ZIP 경로가 필요합니다.", "cli")]
+        payload = build_skin_dry_run_payload(
+            Path(""),
+            {},
+            {},
+            0,
+            len(SKIN_BUNDLE_ASSET_KEYS),
+            errors,
+            [],
+            direct_apply_cli_app_dir(),
+        )
+        direct_apply_json_response(payload)
+        return 2
+    return run_skin_dry_run(args[index + 1], direct_apply_cli_app_dir())
 
 
 def launcher_icon_path() -> Path | None:
@@ -1436,15 +3065,22 @@ def find_steam_icon(appid: str, steam_roots: list[Path]) -> str:
     return ""
 
 
-def installed_steam_games() -> list[dict[str, str]]:
+def installed_steam_games(cancel_requested: Callable[[], bool] | None = None) -> list[dict[str, str]]:
     steam_roots = candidate_steam_roots()
     games: list[dict[str, str]] = []
     seen_appids: set[str] = set()
+    should_cancel = cancel_requested or (lambda: False)
 
     for steam_root in steam_roots:
+        if should_cancel():
+            return []
         for library in steam_library_paths(steam_root):
+            if should_cancel():
+                return []
             steamapps = library / "steamapps"
             for manifest in steamapps.glob("appmanifest_*.acf"):
+                if should_cancel():
+                    return []
                 try:
                     data = parse_vdf(manifest.read_text(encoding="utf-8", errors="ignore"))
                 except Exception:
@@ -1530,7 +3166,10 @@ def steam_login_users(steam_roots: list[Path]) -> list[dict[str, str]]:
                     "account": str(value.get("AccountName", "")),
                     "persona": str(value.get("PersonaName", "")),
                     "most_recent": str(value.get("MostRecent", "0")),
-                    "allow_auto_login": str(value.get("AllowAutoLogin", value.get("RememberPassword", "0"))),
+                    "allow_auto_login": str(value.get("AllowAutoLogin", "0")),
+                    "remember_password": str(
+                        value.get("RememberPassword", value.get("AllowAutoLogin", "0"))
+                    ),
                 }
             )
             seen_ids.add(steam_id)
@@ -1543,33 +3182,60 @@ def steam_login_status() -> dict[str, Any]:
     users = steam_login_users(roots)
     recent = next((user for user in users if user["most_recent"] == "1"), None)
     running = steam_process_running()
-    likely_available = bool(recent and (running or recent["allow_auto_login"] == "1"))
+    remembered_user = next((user for user in users if steam_user_has_remembered_login(user)), None)
+    likely_available = bool(running or remembered_user)
+    display_user = recent or (users[0] if len(users) == 1 else None)
     return {
         "installed": bool(roots),
         "roots": roots,
         "running": running,
         "users": users,
-        "recent_user": recent,
+        "recent_user": display_user,
         "likely_login_available": likely_available,
     }
 
 
+def steam_user_has_remembered_login(user: dict[str, str]) -> bool:
+    return user.get("allow_auto_login") == "1" or user.get("remember_password") == "1"
+
+
 def steam_login_needs_attention(status: dict[str, Any] | None = None) -> bool:
-    status = status or steam_login_status()
-    if not status["installed"]:
+    if status is not None:
+        if not status["installed"]:
+            return False
+        return not bool(status.get("likely_login_available"))
+
+    roots = candidate_steam_roots()
+    if not roots:
         return False
-    return not bool(status.get("likely_login_available"))
+    users = steam_login_users(roots)
+    if any(steam_user_has_remembered_login(user) for user in users):
+        return False
+    return not steam_process_running()
 
 
 class SteamImportWorker(QObject):
     finished = Signal(object)
     failed = Signal(str)
+    cancelled = Signal()
 
     def run(self) -> None:
+        thread = QThread.currentThread()
+
+        def cancel_requested() -> bool:
+            return thread.isInterruptionRequested()
+
         try:
-            self.finished.emit(installed_steam_games())
+            games = installed_steam_games(cancel_requested)
+            if cancel_requested():
+                self.cancelled.emit()
+            else:
+                self.finished.emit(games)
         except Exception as exc:
-            self.failed.emit(str(exc))
+            if cancel_requested():
+                self.cancelled.emit()
+            else:
+                self.failed.emit(str(exc))
 
 
 @dataclass
@@ -1588,11 +3254,32 @@ class LauncherItem:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "LauncherItem":
         item = cls()
-        for key in asdict(item):
-            if key in data and data[key] is not None:
-                setattr(item, key, data[key])
-        item.favorite = bool(item.favorite)
-        item.category = item.category or "General"
+        for key in (
+            "id",
+            "name",
+            "path",
+            "shortcut_path",
+            "arguments",
+            "working_dir",
+            "icon_path",
+            "category",
+            "added_at",
+        ):
+            value = data.get(key)
+            if isinstance(value, str):
+                setattr(item, key, value)
+
+        favorite = data.get("favorite", item.favorite)
+        if isinstance(favorite, bool):
+            item.favorite = favorite
+        elif isinstance(favorite, (int, float)):
+            item.favorite = favorite != 0
+        elif isinstance(favorite, str):
+            item.favorite = favorite.strip().lower() in {"1", "true", "yes", "on"}
+
+        item.id = item.id.strip() or str(uuid.uuid4())
+        item.name = item.name.strip()
+        item.category = item.category.strip() or "General"
         item.name = item.name or Path(item.path).stem or "Untitled"
         return item
 
@@ -1602,10 +3289,18 @@ class LauncherStore:
         self.data_path = data_path
         self.items: list[LauncherItem] = []
         self._items_by_id: dict[str, LauncherItem] = {}
+        self._persisted_items_data: list[dict[str, Any]] = []
         self._unsupported_schema_version: int | None = None
 
     def rebuild_index(self) -> None:
         self._items_by_id = {item.id: item for item in self.items}
+
+    def remember_persisted_state(self) -> None:
+        self._persisted_items_data = [asdict(item) for item in self.items]
+
+    def restore_persisted_state(self) -> None:
+        self.items = [LauncherItem.from_dict(dict(item)) for item in self._persisted_items_data]
+        self.rebuild_index()
 
     def _items_data_from_json(self, data: Any) -> list[Any]:
         if isinstance(data, list):
@@ -1625,14 +3320,25 @@ class LauncherStore:
         if not self.data_path.exists():
             self.items = []
             self.rebuild_index()
+            self.remember_persisted_state()
             return
 
         try:
             raw = self.data_path.read_text(encoding="utf-8")
             data = json.loads(raw) if raw.strip() else []
             items_data = self._items_data_from_json(data)
-            self.items = [LauncherItem.from_dict(item) for item in items_data if isinstance(item, dict)]
+            self.items = []
+            seen_ids: set[str] = set()
+            for item_data in items_data:
+                if not isinstance(item_data, dict):
+                    continue
+                item = LauncherItem.from_dict(item_data)
+                if item.id in seen_ids:
+                    item.id = str(uuid.uuid4())
+                seen_ids.add(item.id)
+                self.items.append(item)
             self.rebuild_index()
+            self.remember_persisted_state()
         except UnsupportedAppListSchemaError as exc:
             self._unsupported_schema_version = exc.version
             QMessageBox.warning(
@@ -1646,6 +3352,7 @@ class LauncherStore:
             )
             self.items = []
             self.rebuild_index()
+            self.remember_persisted_state()
         except Exception as exc:
             try:
                 backup_path = self.data_path.with_name(f"{self.data_path.name}.bak")
@@ -1659,8 +3366,9 @@ class LauncherStore:
             )
             self.items = []
             self.rebuild_index()
+            self.remember_persisted_state()
 
-    def save(self) -> None:
+    def save(self) -> bool:
         if self._unsupported_schema_version is not None:
             QMessageBox.warning(
                 None,
@@ -1671,38 +3379,25 @@ class LauncherStore:
                     supported=APP_LIST_SCHEMA_VERSION,
                 ),
             )
-            return
+            self.restore_persisted_state()
+            return False
         self.rebuild_index()
         data = {
             SCHEMA_VERSION_KEY: APP_LIST_SCHEMA_VERSION,
             "items": [asdict(item) for item in self.items],
         }
-        temp_name = ""
         try:
-            self.data_path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                "w",
-                encoding="utf-8",
-                dir=str(self.data_path.parent),
-                prefix=f".{self.data_path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as temp_file:
-                temp_name = temp_file.name
-                json.dump(data, temp_file, ensure_ascii=False, indent=2)
-                temp_file.write("\n")
-            os.replace(temp_name, self.data_path)
+            atomic_write_json(self.data_path, data, uuid.uuid4().hex)
         except Exception as exc:
-            if temp_name:
-                try:
-                    Path(temp_name).unlink(missing_ok=True)
-                except Exception:
-                    pass
+            self.restore_persisted_state()
             QMessageBox.warning(
                 None,
                 tr_text("save_error_title"),
                 tr_text("save_error_message", error=exc),
             )
+            return False
+        self.remember_persisted_state()
+        return True
 
     def get(self, item_id: str | None) -> LauncherItem | None:
         if not item_id:
@@ -1750,21 +3445,23 @@ def normalize_icon_location(value: str) -> str:
     return ""
 
 
-def shortcut_info(path: str) -> dict[str, str]:
-    if not WINDOWS or not path.lower().endswith(".lnk"):
+def shortcut_infos(paths: list[str]) -> dict[str, dict[str, str]]:
+    shortcut_paths = [str(Path(path)) for path in paths if WINDOWS and path.lower().endswith(".lnk")]
+    if not shortcut_paths:
         return {}
-
     command = (
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:SHORTCUT_PATH);"
-        "[pscustomobject]@{"
-        "TargetPath=$s.TargetPath;"
-        "Arguments=$s.Arguments;"
-        "WorkingDirectory=$s.WorkingDirectory;"
-        "IconLocation=$s.IconLocation"
-        "} | ConvertTo-Json -Compress"
+        "$paths=@(ConvertFrom-Json $env:SHORTCUT_PATHS_JSON);"
+        "$shell=New-Object -ComObject WScript.Shell;"
+        "$items=@(foreach($path in $paths){"
+        "try{$s=$shell.CreateShortcut([string]$path);"
+        "[pscustomobject]@{InputPath=[string]$path;TargetPath=$s.TargetPath;Arguments=$s.Arguments;"
+        "WorkingDirectory=$s.WorkingDirectory;IconLocation=$s.IconLocation}}"
+        "catch{[pscustomobject]@{InputPath=[string]$path;TargetPath='';Arguments='';"
+        "WorkingDirectory='';IconLocation=''}}});"
+        "ConvertTo-Json -InputObject $items -Compress"
     )
     env = os.environ.copy()
-    env["SHORTCUT_PATH"] = path
+    env["SHORTCUT_PATHS_JSON"] = json.dumps(shortcut_paths, ensure_ascii=False)
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
     try:
@@ -1772,21 +3469,39 @@ def shortcut_info(path: str) -> dict[str, str]:
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
             capture_output=True,
             text=True,
-            timeout=3,
+            timeout=max(3, min(30, len(shortcut_paths) * 2)),
             env=env,
             creationflags=creationflags,
             check=False,
         )
         if result.returncode == 0 and result.stdout.strip():
             parsed = json.loads(result.stdout)
-            return {key: str(parsed.get(key) or "") for key in parsed}
+            rows = parsed if isinstance(parsed, list) else [parsed]
+            infos: dict[str, dict[str, str]] = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                input_path = str(row.get("InputPath") or "")
+                if not input_path:
+                    continue
+                infos[input_path.casefold()] = {
+                    key: str(row.get(key) or "")
+                    for key in ("TargetPath", "Arguments", "WorkingDirectory", "IconLocation")
+                }
+            return infos
     except Exception:
         return {}
 
     return {}
 
 
-def item_from_path(path: str) -> LauncherItem:
+def shortcut_info(path: str) -> dict[str, str]:
+    if not WINDOWS or not path.lower().endswith(".lnk"):
+        return {}
+    return shortcut_infos([path]).get(str(Path(path)).casefold(), {})
+
+
+def item_from_path(path: str, shortcut_data: dict[str, str] | None = None) -> LauncherItem:
     file_path = Path(path)
     extension = file_path.suffix.lower()
     item = LauncherItem(
@@ -1798,7 +3513,7 @@ def item_from_path(path: str) -> LauncherItem:
         category="General",
     )
 
-    info = shortcut_info(str(file_path))
+    info = shortcut_info(str(file_path)) if shortcut_data is None else shortcut_data
     if info:
         if info.get("TargetPath"):
             item.path = info["TargetPath"]
@@ -2265,8 +3980,6 @@ class BackgroundWidget(QWidget):
 
         sw = pixmap.width()
         sh = pixmap.height()
-        dw = rect.width()
-        dh = rect.height()
         sx = [0, margin, sw - margin, sw]
         sy = [0, margin, sh - margin, sh]
         dx = [rect.left(), rect.left() + margin, rect.right() + 1 - margin, rect.right() + 1]
@@ -2460,6 +4173,9 @@ class SkinPreviewWidget(QWidget):
         self.settings = settings
         self.language = language
         self.background_pixmap = QPixmap()
+        self.background_key: tuple[str, int, int] | None = None
+        self.scaled_background_pixmap = QPixmap()
+        self.scaled_background_key: tuple[int, int, int] | None = None
         self.setMinimumSize(250, 270)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.set_settings(settings, language)
@@ -2469,9 +4185,20 @@ class SkinPreviewWidget(QWidget):
         if language is not None:
             self.language = language
         background_path = background_image_path(settings.background_image)
+        background_key: tuple[str, int, int] | None = None
         if background_path is not None:
-            self.background_pixmap = QPixmap(str(background_path))
-        else:
+            try:
+                resolved = background_path.resolve()
+                stat = resolved.stat()
+                background_key = (str(resolved).casefold(), stat.st_mtime_ns, stat.st_size)
+            except OSError:
+                background_key = None
+        if background_key != self.background_key:
+            self.background_key = background_key
+            self.scaled_background_pixmap = QPixmap()
+            self.scaled_background_key = None
+            self.background_pixmap = QPixmap(str(background_path)) if background_key is not None else QPixmap()
+        elif background_key is None:
             self.background_pixmap = QPixmap()
         self.update()
 
@@ -2494,11 +4221,15 @@ class SkinPreviewWidget(QWidget):
 
         if not self.background_pixmap.isNull():
             target = root.adjusted(1, 1, -1, -1)
-            scaled = self.background_pixmap.scaled(
-                target.size(),
-                Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+            scaled_key = (int(self.background_pixmap.cacheKey()), target.width(), target.height())
+            if self.scaled_background_key != scaled_key or self.scaled_background_pixmap.isNull():
+                self.scaled_background_pixmap = self.background_pixmap.scaled(
+                    target.size(),
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                self.scaled_background_key = scaled_key
+            scaled = self.scaled_background_pixmap
             source = QRect(
                 max(0, (scaled.width() - target.width()) // 2),
                 max(0, (scaled.height() - target.height()) // 2),
@@ -2586,6 +4317,7 @@ class SkinDialog(QDialog):
             border_opacity=settings.border_opacity,
             language=settings.language,
             detail_panel_visible=settings.detail_panel_visible,
+            icon_only=settings.icon_only,
             icon_size=settings.icon_size,
         )
         self.active_patch_file = self.settings.patch_file
@@ -2744,6 +4476,7 @@ class SkinDialog(QDialog):
             border_opacity=self.border_opacity_slider.value(),
             language=self.settings.language,
             detail_panel_visible=self.settings.detail_panel_visible,
+            icon_only=self.settings.icon_only,
             icon_size=self.settings.icon_size,
         )
 
@@ -2775,6 +4508,15 @@ class SkinDialog(QDialog):
         settings = patch.get("settings", {}) if isinstance(patch, dict) else {}
         if not isinstance(settings, dict):
             return
+        blockers = [
+            QSignalBlocker(self.preset_combo),
+            QSignalBlocker(self.accent_edit),
+            QSignalBlocker(self.font_color_edit),
+            QSignalBlocker(self.background_edit),
+            QSignalBlocker(self.overlay_slider),
+            QSignalBlocker(self.panel_opacity_slider),
+            QSignalBlocker(self.border_opacity_slider),
+        ]
 
         preset = str(settings.get("preset", "")).strip()
         if preset in SKIN_PRESETS:
@@ -2811,6 +4553,12 @@ class SkinDialog(QDialog):
                 self.border_opacity_slider.setValue(max(0, min(100, int(settings["border_opacity"]))))
         except (TypeError, ValueError):
             pass
+        del blockers
+        self.update_overlay_label(update_preview=False)
+        self.update_panel_opacity_label(update_preview=False)
+        self.update_border_opacity_label(update_preview=False)
+        self.update_accent_preview(update_preview=False)
+        self.update_font_color_preview(update_preview=False)
 
     def update_preview(self) -> None:
         if hasattr(self, "preview_widget"):
@@ -2854,30 +4602,35 @@ class SkinDialog(QDialog):
         self.background_edit.clear()
         self.update_preview()
 
-    def update_overlay_label(self) -> None:
+    def update_overlay_label(self, _value: int | None = None, *, update_preview: bool = True) -> None:
         self.overlay_label.setText(f"{self.overlay_slider.value()}%")
-        self.update_preview()
+        if update_preview:
+            self.update_preview()
 
-    def update_panel_opacity_label(self) -> None:
+    def update_panel_opacity_label(self, _value: int | None = None, *, update_preview: bool = True) -> None:
         self.panel_opacity_label.setText(f"{self.panel_opacity_slider.value()}%")
-        self.update_preview()
+        if update_preview:
+            self.update_preview()
 
-    def update_border_opacity_label(self) -> None:
+    def update_border_opacity_label(self, _value: int | None = None, *, update_preview: bool = True) -> None:
         self.border_opacity_label.setText(f"{self.border_opacity_slider.value()}%")
-        self.update_preview()
+        if update_preview:
+            self.update_preview()
 
-    def update_accent_preview(self) -> None:
+    def update_accent_preview(self, update_preview: bool = True) -> None:
         accent = self.accent_edit.text()
         self.accent_edit.setStyleSheet(f"border-left: 18px solid {accent};")
-        self.update_preview()
+        if update_preview:
+            self.update_preview()
 
-    def update_font_color_preview(self) -> None:
+    def update_font_color_preview(self, update_preview: bool = True) -> None:
         color = self.font_color_edit.text().strip()
         if is_hex_color(color):
             self.font_color_edit.setStyleSheet(f"border-left: 18px solid {color};")
         else:
             self.font_color_edit.setStyleSheet("")
-        self.update_preview()
+        if update_preview:
+            self.update_preview()
 
     def to_settings(self) -> SkinSettings:
         return self.current_settings()
@@ -3007,6 +4760,7 @@ class MainWindow(QMainWindow):
         self.search_text_cache: dict[str, tuple[tuple[str, str, str, str], str]] = {}
         self.steam_import_thread: QThread | None = None
         self.steam_import_worker: SteamImportWorker | None = None
+        self._close_after_steam_import = False
         self.tray_icon: QSystemTrayIcon | None = None
         self.tray_menu: QMenu | None = None
         self.tray_restore_action: QAction | None = None
@@ -3096,13 +4850,19 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(self.t("duplicate_instance_title"))
         box.setText(self.t("duplicate_instance_message"))
         box.setStandardButtons(QMessageBox.StandardButton.Ok)
-        box.finished.connect(lambda _result: setattr(self, "duplicate_instance_box", None))
+
+        def cleanup_duplicate_box(_result: int) -> None:
+            if self.duplicate_instance_box is box:
+                self.duplicate_instance_box = None
+            box.deleteLater()
+
+        box.finished.connect(cleanup_duplicate_box)
         box.open()
 
     def exit_from_tray(self) -> None:
         if self.tray_icon is not None:
             self.tray_icon.hide()
-        QApplication.quit()
+        self.close()
 
     def on_tray_icon_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in {
@@ -3131,8 +4891,11 @@ class MainWindow(QMainWindow):
             self.tray_icon.hide()
         thread = self.steam_import_thread
         if thread is not None and thread.isRunning():
+            self._close_after_steam_import = True
+            thread.requestInterruption()
             thread.quit()
-            thread.wait(1500)
+            event.ignore()
+            return
         super().closeEvent(event)
 
     def eventFilter(self, watched: QObject, event) -> bool:  # noqa: ANN001
@@ -3753,7 +5516,7 @@ class MainWindow(QMainWindow):
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         stroke = max(2, size // 10)
-        painter.setPen(pen)
+        painter.setPen(QPen(pen, stroke))
         lens = QRect(size // 5, size // 5, size // 2, size // 2)
         painter.drawEllipse(lens)
         painter.drawLine(int(size * 0.63), int(size * 0.63), int(size * 0.84), int(size * 0.84))
@@ -4320,6 +6083,18 @@ class MainWindow(QMainWindow):
     def t(self, key: str, **values: Any) -> str:
         return tr_text(key, self.skin.language, **values)
 
+    def save_skin_settings(self) -> bool:
+        try:
+            self.skin.save(SKIN_PATH)
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                self.t("save_error_title"),
+                self.t("skin_save_error_message", error=exc),
+            )
+            return False
+        return True
+
     def show_close_options(self) -> None:
         box = QMessageBox(self)
         box.setObjectName("closeOptionsDialog")
@@ -4331,9 +6106,11 @@ class MainWindow(QMainWindow):
         cancel_button = box.addButton(self.t("cancel"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(minimize_button)
         box.setEscapeButton(cancel_button)
-        box.exec()
-
-        clicked = box.clickedButton()
+        try:
+            box.exec()
+            clicked = box.clickedButton()
+        finally:
+            box.deleteLater()
         if clicked == minimize_button:
             self.showMinimized()
         elif clicked == exit_button:
@@ -4413,7 +6190,6 @@ class MainWindow(QMainWindow):
         self.refresh_status_display()
 
     def update_category_button_state(self) -> None:
-        data = self.category_filter.currentData()
         label = self.t("category")
         current = self.category_filter.currentText() or self.t("filter_all")
         tooltip = f"{label}: {current}"
@@ -4603,7 +6379,10 @@ class MainWindow(QMainWindow):
             yes_button.setText(self.t("yes"))
         if no_button is not None:
             no_button.setText(self.t("no"))
-        return box.exec() == QMessageBox.StandardButton.Yes
+        try:
+            return box.exec() == QMessageBox.StandardButton.Yes
+        finally:
+            box.deleteLater()
 
     def apply_window_resize_policy(self) -> None:
         if self.fixed_size_skin_active():
@@ -4877,7 +6656,7 @@ class MainWindow(QMainWindow):
             self.detail_toggle_button.blockSignals(False)
             self.update_toolbar_mode_style(visible)
             if save:
-                self.skin.save(SKIN_PATH)
+                self.save_skin_settings()
             return
 
         base_width = self.width()
@@ -4912,14 +6691,21 @@ class MainWindow(QMainWindow):
             self.update_window_minimum_for_detail_state()
         self.root_widget.update()
         if save:
-            self.skin.save(SKIN_PATH)
+            self.save_skin_settings()
         if show_status:
             key = "status_detail_panel_shown" if visible else "status_detail_panel_hidden"
             self.statusBar().showMessage(self.t(key))
 
     def toggle_detail_panel(self, checked: bool) -> None:
+        previous = SkinSettings(**asdict(self.skin))
         self.skin.detail_panel_visible = bool(checked)
-        self.apply_detail_panel_visibility(save=True, show_status=True, resize_window=True, animate=True)
+        self.apply_detail_panel_visibility(save=False, show_status=False, resize_window=True, animate=True)
+        if not self.save_skin_settings():
+            self.skin = previous
+            self.apply_detail_panel_visibility(save=False, show_status=False, resize_window=True, animate=False)
+            return
+        key = "status_detail_panel_shown" if self.skin.detail_panel_visible else "status_detail_panel_hidden"
+        self.statusBar().showMessage(self.t(key))
 
     def apply_icon_only_mode(
         self,
@@ -4929,6 +6715,8 @@ class MainWindow(QMainWindow):
         resize_window: bool = True,
     ) -> None:
         active = bool(active)
+        previous = SkinSettings(**asdict(self.skin)) if save else None
+        previous_pre_icon_only_size = self.pre_icon_only_size
         # Stop any in-flight Easy/Advanced mode transition first. Otherwise its
         # finish callback could re-show the detail panel while icon-only mode
         # is active and leave the icon panel width/alignment locks applied.
@@ -4969,8 +6757,6 @@ class MainWindow(QMainWindow):
                         target_width = min(target_width, screen.availableGeometry().width())
                     self.resize(target_width, max(self.height(), self.minimum_window_height))
             self.refresh_list()
-            if show_status:
-                self.statusBar().showMessage(self.t("status_icon_only_on"))
         else:
             restore_size = self.pre_icon_only_size
             self.pre_icon_only_size = None
@@ -4989,12 +6775,17 @@ class MainWindow(QMainWindow):
                     max(self.minimumHeight(), restore_size.height()),
                 )
             self.refresh_list()
-            if show_status:
-                self.statusBar().showMessage(self.t("status_icon_only_off"))
 
         self.root_widget.update()
-        if save:
-            self.skin.save(SKIN_PATH)
+        if save and not self.save_skin_settings():
+            assert previous is not None
+            self.skin = previous
+            self.apply_icon_only_mode(previous.icon_only, save=False, show_status=False, resize_window=resize_window)
+            self.pre_icon_only_size = previous_pre_icon_only_size
+            return
+        if show_status:
+            key = "status_icon_only_on" if active else "status_icon_only_off"
+            self.statusBar().showMessage(self.t(key))
 
     def set_language(self, language: str) -> None:
         if language not in SUPPORTED_LANGUAGES:
@@ -5002,8 +6793,12 @@ class MainWindow(QMainWindow):
         if self.skin.language == language:
             self.retranslate_ui(update_status=False)
             return
+        previous = SkinSettings(**asdict(self.skin))
         self.skin.language = language
-        self.skin.save(SKIN_PATH)
+        if not self.save_skin_settings():
+            self.skin = previous
+            self.retranslate_ui(update_status=False)
+            return
         self.retranslate_ui(update_status=False)
         self.refresh_categories()
         self.refresh_list()
@@ -5038,7 +6833,7 @@ class MainWindow(QMainWindow):
         if update_items:
             self.refresh_list()
         if save:
-            self.skin.save(SKIN_PATH)
+            self.save_skin_settings()
         if show_status:
             self.statusBar().showMessage(self.t("status_icon_size", size=icon_size))
         else:
@@ -5050,21 +6845,36 @@ class MainWindow(QMainWindow):
         if next_index == current_index:
             self.apply_icon_size()
             return
+        previous = SkinSettings(**asdict(self.skin))
         self.skin.icon_size = ICON_SIZE_STEPS[next_index]
-        self.apply_icon_size(update_items=True, save=True, show_status=True)
+        self.apply_icon_size(update_items=True, save=False, show_status=False)
+        if not self.save_skin_settings():
+            self.skin = previous
+            self.apply_icon_size(update_items=True, save=False, show_status=False)
+            return
+        self.statusBar().showMessage(self.t("status_icon_size", size=self.skin.icon_size))
 
     def open_skin_dialog(self) -> None:
         dialog = SkinDialog(self.skin, self.skin.language, self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            candidate = dialog.to_settings()
-            if self.should_confirm_fixed_size_skin(candidate) and not self.confirm_fixed_size_skin(candidate):
-                return
-            self.skin = candidate
-            self.skin.save(SKIN_PATH)
-            self.apply_skin()
-            self.refresh_list()
-            self.retranslate_ui(update_status=False)
-            self.statusBar().showMessage(self.t("status_skin_saved"))
+        candidate: SkinSettings | None = None
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                candidate = dialog.to_settings()
+        finally:
+            dialog.deleteLater()
+        if candidate is None:
+            return
+        if self.should_confirm_fixed_size_skin(candidate) and not self.confirm_fixed_size_skin(candidate):
+            return
+        previous = self.skin
+        self.skin = candidate
+        if not self.save_skin_settings():
+            self.skin = previous
+            return
+        self.apply_skin()
+        self.refresh_list()
+        self.retranslate_ui(update_status=False)
+        self.statusBar().showMessage(self.t("status_skin_saved"))
 
     def apply_skin(self) -> None:
         app = QApplication.instance()
@@ -5481,18 +7291,26 @@ class MainWindow(QMainWindow):
         self.add_paths(paths)
 
     def add_paths(self, paths: list[str]) -> None:
+        shortcut_paths = [path for path in paths if path and path.lower().endswith(".lnk")]
+        batched_shortcut_infos = shortcut_infos(shortcut_paths)
         added = []
         for path in paths:
             if not path:
                 continue
-            item = item_from_path(path)
+            shortcut_data = (
+                batched_shortcut_infos.get(str(Path(path)).casefold(), {})
+                if path.lower().endswith(".lnk")
+                else None
+            )
+            item = item_from_path(path, shortcut_data)
             self.store.items.append(item)
             added.append(item)
 
         if not added:
             return
 
-        self.store.save()
+        if not self.store.save():
+            return
         self.refresh_categories()
         self.refresh_list()
         self.select_item(added[-1].id)
@@ -5500,14 +7318,21 @@ class MainWindow(QMainWindow):
 
     def add_uri_dialog(self) -> None:
         dialog = UriDialog(self.store.categories(), self.skin.language, self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            item = dialog.to_item()
-            self.store.items.append(item)
-            self.store.save()
-            self.refresh_categories()
-            self.refresh_list()
-            self.select_item(item.id)
-            self.statusBar().showMessage(self.t("status_added", name=item.name))
+        item: LauncherItem | None = None
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                item = dialog.to_item()
+        finally:
+            dialog.deleteLater()
+        if item is None:
+            return
+        self.store.items.append(item)
+        if not self.store.save():
+            return
+        self.refresh_categories()
+        self.refresh_list()
+        self.select_item(item.id)
+        self.statusBar().showMessage(self.t("status_added", name=item.name))
 
     def import_steam_games(self) -> None:
         if self.steam_import_thread is not None and self.steam_import_thread.isRunning():
@@ -5524,8 +7349,10 @@ class MainWindow(QMainWindow):
         thread.started.connect(worker.run)
         worker.finished.connect(self.on_steam_games_loaded)
         worker.failed.connect(self.on_steam_import_failed)
+        worker.cancelled.connect(thread.quit)
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
+        worker.cancelled.connect(worker.deleteLater)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
@@ -5538,10 +7365,14 @@ class MainWindow(QMainWindow):
         thread.start()
 
     def on_steam_import_thread_finished(self) -> None:
-        self.steam_import_button.setEnabled(True)
+        if hasattr(self, "steam_import_button"):
+            self.steam_import_button.setEnabled(True)
         self.hide_loading_overlay()
         self.steam_import_thread = None
         self.steam_import_worker = None
+        if self._close_after_steam_import:
+            self._close_after_steam_import = False
+            QTimer.singleShot(0, self.close)
 
     def on_steam_import_failed(self, error: str) -> None:
         QMessageBox.warning(
@@ -5598,7 +7429,8 @@ class MainWindow(QMainWindow):
             )
             return
 
-        self.store.save()
+        if not self.store.save():
+            return
         self.refresh_categories()
         self.refresh_list()
         if added_items:
@@ -5696,7 +7528,9 @@ class MainWindow(QMainWindow):
         item.category = self.category_edit.currentText().strip() or "General"
         item.favorite = self.favorite_check.isChecked()
 
-        self.store.save()
+        if not self.store.save():
+            self.on_selection_changed(self.list_widget.currentItem(), None)
+            return
         self.refresh_categories()
         self.refresh_list()
         self.select_item(item.id)
@@ -5746,7 +7580,8 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(self, self.t("remove_title"), self.t("remove_message", name=item.name))
         if answer == QMessageBox.StandardButton.Yes:
             self.store.remove(item.id)
-            self.store.save()
+            if not self.store.save():
+                return
             self.selected_id = None
             self.refresh_categories()
             self.refresh_list()
@@ -5853,47 +7688,60 @@ class MainWindow(QMainWindow):
                 exit_icon_only_action = QAction(
                     self.style().standardIcon(QStyle.StandardPixmap.SP_TitleBarNormalButton),
                     self.t("icon_only_exit"),
-                    self,
+                    menu,
                 )
                 exit_icon_only_action.triggered.connect(
                     lambda: self.apply_icon_only_mode(False, save=True, show_status=True)
                 )
                 menu.addAction(exit_icon_only_action)
-                menu.exec(self.list_widget.mapToGlobal(point))
+                try:
+                    menu.exec(self.list_widget.mapToGlobal(point))
+                finally:
+                    menu.deleteLater()
             return
         if self.icon_only:
             self.list_widget.setCurrentItem(list_item)
             menu = QMenu(self)
-            run_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay), self.t("run"), self)
+            run_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay), self.t("run"), menu)
             exit_icon_only_action = QAction(
                 self.style().standardIcon(QStyle.StandardPixmap.SP_TitleBarNormalButton),
                 self.t("icon_only_exit"),
-                self,
+                menu,
             )
             run_action.triggered.connect(self.launch_selected)
             exit_icon_only_action.triggered.connect(lambda: self.apply_icon_only_mode(False, save=True, show_status=True))
             menu.addAction(run_action)
             menu.addSeparator()
             menu.addAction(exit_icon_only_action)
-            menu.exec(self.list_widget.mapToGlobal(point))
+            try:
+                menu.exec(self.list_widget.mapToGlobal(point))
+            finally:
+                menu.deleteLater()
             return
         if list_item.data(ADD_ACTION_ROLE):
             menu = QMenu(self)
             add_action = QAction(
                 self.style().standardIcon(QStyle.StandardPixmap.SP_FileDialogNewFolder),
                 self.t("add_program"),
-                self,
+                menu,
             )
             add_action.triggered.connect(self.add_files_dialog)
             menu.addAction(add_action)
-            menu.exec(self.list_widget.mapToGlobal(point))
+            try:
+                menu.exec(self.list_widget.mapToGlobal(point))
+            finally:
+                menu.deleteLater()
             return
         self.list_widget.setCurrentItem(list_item)
 
         menu = QMenu(self)
-        run_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay), self.t("run"), self)
-        location_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon), self.t("open_location"), self)
-        remove_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon), self.t("remove"), self)
+        run_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay), self.t("run"), menu)
+        location_action = QAction(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon),
+            self.t("open_location"),
+            menu,
+        )
+        remove_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon), self.t("remove"), menu)
         item = self.store.get(self.selected_id)
         location_action.setEnabled(self.can_open_item_location(item))
         remove_action.setEnabled(self.can_remove_item(item))
@@ -5909,7 +7757,10 @@ class MainWindow(QMainWindow):
         menu.addAction(location_action)
         menu.addSeparator()
         menu.addAction(remove_action)
-        menu.exec(self.list_widget.mapToGlobal(point))
+        try:
+            menu.exec(self.list_widget.mapToGlobal(point))
+        finally:
+            menu.deleteLater()
 
     def toggle_item_favorite(self, item_id: str | None) -> None:
         item = self.store.get(item_id)
@@ -5917,7 +7768,9 @@ class MainWindow(QMainWindow):
             return
         item.favorite = not item.favorite
         self.favorite_check.setChecked(item.favorite)
-        self.store.save()
+        if not self.store.save():
+            self.on_selection_changed(self.list_widget.currentItem(), None)
+            return
         self.refresh_categories()
         self.refresh_list()
         if not self.select_item(item.id):
@@ -6084,10 +7937,10 @@ def apply_style(app: QApplication, skin: SkinSettings | None = None) -> None:
             {button_image}
         """
     else:
-        button_top = shade(palette["button"], 118)
-        button_bottom = shade(palette["button"], 92)
-        button_hover_top = shade(palette["button_hover"], 120)
-        button_hover_bottom = shade(palette["button_hover"], 96)
+        button_top = rgba(shade(palette["button"], 118), button_alpha)
+        button_bottom = rgba(shade(palette["button"], 92), button_alpha)
+        button_hover_top = rgba(shade(palette["button_hover"], 120), button_hover_alpha)
+        button_hover_bottom = rgba(shade(palette["button_hover"], 96), button_hover_alpha)
         button_style = f"""
             background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                 stop:0 {button_top}, stop:1 {button_bottom});
@@ -6101,7 +7954,7 @@ def apply_style(app: QApplication, skin: SkinSettings | None = None) -> None:
             border-color: {accent_border};
         """
         button_pressed_style = f"""
-            background: {shade(palette["selection"], 92)};
+            background: {rgba(shade(palette["selection"], 92), selection_alpha)};
             border-color: {selection_border};
         """
         disabled_button_style = f"""
@@ -6415,6 +8268,10 @@ def apply_style(app: QApplication, skin: SkinSettings | None = None) -> None:
 
 
 def main() -> int:
+    direct_apply_exit = handle_direct_apply_cli(sys.argv[1:])
+    if direct_apply_exit is not None:
+        return direct_apply_exit
+
     configure_windows_app_id()
     icon_only_start = "--icon-only" in sys.argv
     qt_args = [arg for arg in sys.argv if arg != "--icon-only"]

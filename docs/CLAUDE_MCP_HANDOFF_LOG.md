@@ -906,3 +906,1024 @@ One defect found and fixed by Claude:
 ### Remaining note
 
 An on-screen visual check of the icon-only edge case (toggle mode, then immediately enable icon-only within ~320ms) is still worth a quick manual look, though the timing window is hard to hit by hand.
+
+## 2026-07-09 KST - User guide PDF content refresh
+
+### Request
+
+The user asked Codex to refine the PC Cafe Launcher Korean user guide PDF in consultation with Claude, then specifically asked to delegate the wording/content cleanup to Claude.
+
+### Claude delegation
+
+Codex first asked Claude for advisory structure/content guidance. Claude recommended a compact guide, a title+TOC first page, numbered install steps, tables for UI concepts, warnings for Steam/image skin/uninstall caveats, and consistent terminology.
+
+Codex rewrote `work/create_user_guide_pdf.py` accordingly, then delegated wording/content revision of that same script to Claude with edit permission. Claude updated the Korean guide text around install/run, mode descriptions, favorites, Steam, skin, and uninstall sections.
+
+### Codex final polish
+
+Codex regenerated and visually reviewed the PDF. Two source screenshots (`launcher_icon_only.png` and `steam_import_loading_overlay_small.png`) contained square placeholder text in the captured UI, so Codex removed those screenshots from the PDF flow and replaced the icon-only-mode material with a clean note box. The Steam workflow remains explained by the table and warning box.
+
+Codex also updated the duplicate-launch note to match the current user-facing behavior: when the launcher is already running, the guide now says the "'이미 런처를 실행 중입니다'" notice appears and the existing window is brought forward.
+
+### Output and validation
+
+- Generated PDF: `outputs\PcCafeLauncher_User_Guide_KO.pdf`
+- Installer payload copy: `work\installer\payload\PcCafeLauncher_User_Guide_KO.pdf`
+- Generator: `work\create_user_guide_pdf.py`
+- `python -m py_compile work\create_user_guide_pdf.py`: passed.
+- PDF regenerated successfully.
+- `pypdf` extraction confirmed 6 pages with readable Korean text.
+- Poppler rendered all 6 pages to PNG under `work\tmp\pdf_user_guide_render_20260709_final2`.
+- Visual checks confirmed no clipping/overlap on the inspected final pages and removed the two broken-text screenshot artifacts.
+
+No packaging or GitHub release upload was performed for this documentation-only update.
+
+## 2026-07-09 KST - SkinForge editor project merged into launcher workspace
+
+### Request
+
+The user decided to manage the UI skin editor project from this PC Cafe Launcher workspace going forward.
+
+### Source and destination
+
+- Source project: `C:\Users\hm\Documents\Codex\2026-07-05\019f1b8b-89a1-7682-8dc6-d1807f8d6923\outputs\skinforge-tool`
+- New workspace path: `outputs\SkinForgeEditor`
+
+### Claude consultation
+
+Codex asked Claude for a merge-plan review before copying. Claude recommended `outputs\SkinForgeEditor` as the destination, keeping SkinForge's own `.gitignore`, excluding generated artifacts, and making the root `AGENTS.md` / `CLAUDE.md` authoritative over nested SkinForge instruction files.
+
+### Merge action
+
+Codex copied the SkinForge source into `outputs\SkinForgeEditor`, excluding generated or local-only artifacts:
+
+- Excluded directories: `.git`, `dist`, `release`, `node_modules`, `.portable-staging`
+- Excluded files: QA screenshots, Vite logs, PID files, generic log files
+
+Copied source includes `src`, `public`, `docs`, `electron`, `scripts`, `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `README.md`, `.gitignore`, `AGENTS.md`, and `CLAUDE.md`.
+
+### Documentation updates
+
+- Root `AGENTS.md` now describes the combined PC Cafe Launcher + SkinForge workspace.
+- Root `CLAUDE.md` now includes SkinForge cwd and validation commands.
+- `outputs\SkinForgeEditor\AGENTS.md` and `outputs\SkinForgeEditor\CLAUDE.md` now explicitly defer collaboration and protected-file policy to the workspace root rules.
+
+### Validation
+
+- Verified the copied tree does not contain `.git`, `dist`, `release`, `node_modules`, `.portable-staging`, QA screenshots, logs, or PID files.
+- No package install, package build, launcher packaging, or GitHub release upload was performed for this merge-only step.
+
+## 2026-07-09 KST - SkinForge product direction and launcher compatibility principle
+
+### User clarification
+
+The user clarified why SkinForge was merged into the launcher workspace: SkinForge should become a tool for users to customize and transform the launcher to their taste, not just a narrow skin-pack editor. The shared workspace is meant to keep SkinForge's creative freedom coordinated with actual PC Cafe Launcher compatibility, schema, and rendering behavior.
+
+### Claude consultation
+
+Codex asked Claude to review the direction and suggest concise principles. Claude agreed with recording SkinForge as a launcher customization tool and recommended compatibility principles around schema contracts, render parity, version gating, forward/backward safety, creative freedom within guardrails, and user data protection.
+
+### Documentation updated
+
+- Root `AGENTS.md`: added a SkinForge product direction and compatibility principles section.
+- Root `CLAUDE.md`: added SkinForge's broader customization goal and schema/rendering compatibility note.
+- `outputs\SkinForgeEditor\README.md`: changed the opening description from a narrow skin bundle editor to a launcher customization editor and added a product direction section.
+- `outputs\SkinForgeEditor\CLAUDE.md`: expanded SkinForge project context and product rules for preview/runtime parity, compatibility ranges, and reversible import/export.
+
+### Working rule going forward
+
+SkinForge can expand creatively, but schema, exported ZIP/patch metadata, SkinForge preview, and launcher runtime rendering must be treated as one coordinated contract. If one side needs new expressiveness, update the launcher and editor together rather than letting behavior drift.
+
+No code changes, package build, launcher packaging, or GitHub release upload was performed for this direction-setting update.
+
+## 2026-07-09 KST - SkinForge launcher-owned customization boundary
+
+### User clarification
+
+The user approved the direction where SkinForge becomes bound to the installed launcher instead of behaving like a completely separate skin installer workflow. The important refinement is that the launcher must enforce the allowed modification range, while SkinForge should maximize creative freedom inside that launcher-enforced range.
+
+The final product goal is arbitrary-image customization: users should be able to bring images that were not prepared for the launcher schema and use SkinForge to crop, transform, recolor, bake, and adapt them into launcher UI backgrounds and accessory images that look natural.
+
+### Documentation updated
+
+- Added `outputs\SkinForgeEditor\docs\CUSTOMIZATION_CONTRACT.md`.
+- Root `AGENTS.md` and `CLAUDE.md` now reference the launcher-owned guardrail model.
+- `outputs\SkinForgeEditor\README.md` and `outputs\SkinForgeEditor\CLAUDE.md` now point future work to the customization contract.
+
+### Working rule going forward
+
+The launcher owns schema validation, safe bounds, dry-run/apply behavior, backup, rollback, and user data protection. SkinForge owns the creative workflow: arbitrary image import, palette extraction, visual adjustments, canvas editing, and baking unsupported visual freedom into launcher-supported image assets.
+
+If SkinForge can preview a customization that the launcher cannot reproduce, the option must be labeled as requiring launcher extension or the launcher/schema must be expanded before it becomes a normal supported feature.
+
+No code changes, package build, launcher packaging, or GitHub release upload was performed for this direction-setting update.
+
+## 2026-07-09 KST - SkinForge Phase 0 contract model and skin-pack modernization track
+
+### User request
+
+The user approved starting the large SkinForge redesign immediately and later clarified that the previously created skin packs should also be modernized to match the new SkinForge direction.
+
+The working product goal is a launcher-bound customization studio: SkinForge should let users import arbitrary images, adapt them visually, and export/apply only within launcher-enforced compatibility bounds.
+
+### Claude consultation
+
+Codex consulted Claude before implementation. Claude recommended avoiding a large UI rewrite first and starting with a Phase 0 foundation:
+
+- Extract a pure model/adapter and validation layer from the current SkinForge UI.
+- Keep the existing UI mostly intact while making export behavior contract-driven.
+- Treat legacy skin packs as fixtures and modernization backlog until the contract stabilizes.
+- Keep `windows_bloom_blue` as the current canonical bundled template.
+
+Codex consulted Claude again after implementation. Claude recommended tightening the schema import boundary, defining validation severity, documenting baked image adjustment limitations, and adding deterministic model checks.
+
+### Implemented
+
+- Added `outputs\SkinForgeEditor\src\launcherSkinSchemaSnapshot.js` as a local launcher schema snapshot so SkinForge does not import live launcher docs at runtime.
+- Added `outputs\SkinForgeEditor\src\skinModel.js` with shared asset keys, slug generation, export model creation, manifest/patch contract metadata, and validation.
+- Added `outputs\SkinForgeEditor\scripts\check-skin-model.mjs` and the `pnpm run check:skin-model` script.
+- Updated `outputs\SkinForgeEditor\src\App.jsx` so ZIP export is driven by `createSkinExportModel(...)` and blocked only when validation status is `blocked`.
+- Added the export panel's launcher contract summary with status, badges, and validation issues.
+- Updated `outputs\SkinForgeEditor\src\styles.css` for the launcher contract panel.
+- Added `outputs\SkinForgeEditor\docs\REDESIGN_ROADMAP.md`.
+- Added `outputs\SkinForgeEditor\docs\SKIN_PACK_MODERNIZATION.md`.
+- Updated `outputs\SkinForgeEditor\docs\CUSTOMIZATION_CONTRACT.md` with validation severity and Phase 0 limitations.
+- Updated `outputs\SkinForgeEditor\README.md` with the new roadmap and skin-pack modernization references.
+
+### Skin-pack modernization notes
+
+The current modernization track is documented rather than fully re-authoring packs in this step. Existing packs should become compatibility fixtures first, then be rebuilt once the contract/dry-run path is stable.
+
+Current inventory:
+
+- SkinForge bundled template: `outputs\SkinForgeEditor\public\skins\windows_bloom_blue`
+- Launcher-side legacy patches:
+  - `outputs\PySidePcCafeLauncher\skins\patches\windows_bloom_blue_patch.json`
+  - `outputs\PySidePcCafeLauncher\skins\patches\mecha_lobby_blue_patch.json`
+  - `outputs\PySidePcCafeLauncher\skins\patches\stellar_command_patch.json`
+  - `outputs\PySidePcCafeLauncher\skins\patches\rift_gold_patch.json`
+
+Observed modernization needs:
+
+- Add complete schema/version/compatibility metadata.
+- Normalize manifests, previews, patch paths, and asset roles.
+- Decide which packs need new background artwork versus token-only treatment.
+- Preserve launcher user data and do not mutate `outputs\PySidePcCafeLauncher\skins` personal applied data without explicit instruction.
+
+### Validation
+
+- `pnpm run check:skin-model` passed.
+- `pnpm run build` passed.
+- Playwright/Chrome basic render smoke passed.
+- Playwright/Chrome export panel smoke verified the `런처 계약` section visually.
+- Temporary smoke screenshots and temporary scripts were removed after verification.
+
+### Notes
+
+- Running the SkinForge build generated `outputs\SkinForgeEditor\node_modules` and `outputs\SkinForgeEditor\dist`. These are generated artifacts and should remain excluded from packaging/commit scope.
+- No launcher packaging, GitHub release upload, or protected user data edit was performed.
+
+## 2026-07-09 KST - SkinForge Phase 1 Import & Adapt background slice
+
+### User request
+
+The user asked to proceed directly into Phase 1 and later clarified that Codex and Claude may continue through the full project without stopping after every small decision. The user only wants brief updates whenever a phase is completed.
+
+### Claude consultation
+
+Before implementation, Codex asked Claude to define a practical Phase 1 scope. Claude recommended a single-background import/adapt slice: PNG/JPG/WebP import, schema-driven target size, declarative transform, launcher-like preview, and existing ZIP export path reuse.
+
+After implementation, Codex sent Claude the summary and validation results. Claude requested additional checks for corrupt/empty images, downscale and non-16:9 imports, and exported ZIP background dimensions. Codex addressed these before marking the phase complete.
+
+### Implemented
+
+- Added `outputs\SkinForgeEditor\src\importAdapt.js`.
+- Extended `outputs\SkinForgeEditor\src\launcherSkinSchemaSnapshot.js` with launcher background reference size and window limits.
+- Updated `outputs\SkinForgeEditor\src\App.jsx`:
+  - Background panel now has a `가져오기 & 맞춤` section.
+  - The main import input now accepts `.zip,.png,.jpg,.jpeg,.webp`.
+  - Imported background images are validated before acceptance.
+  - Empty/corrupt/unsupported/oversized images are blocked.
+  - Imported backgrounds apply `background_asset_*` transform fields and bake through the existing export path.
+  - The panel shows source size, output size, fit mode, file size, and import warnings.
+  - Stage canvas size chip now follows the launcher background target.
+- Updated `outputs\SkinForgeEditor\src\styles.css` for the Import & Adapt panel.
+- Updated `outputs\SkinForgeEditor\scripts\check-skin-model.mjs` with import/adapt helper assertions.
+- Added `outputs\SkinForgeEditor\docs\PHASE1_IMPORT_ADAPT.md`.
+- Updated `outputs\SkinForgeEditor\README.md` to link the Phase 1 note.
+
+### Validation
+
+- `pnpm run check:skin-model` passed.
+- `pnpm run build` passed.
+- Chrome/Playwright smoke imported a generated 160x90 PNG and verified:
+  - source dimensions shown as `160 x 90`
+  - target/output shown as `1344 x 756`
+  - status showed image applied/baked to launcher size
+  - launcher preview rendered visibly
+  - no console errors
+- Additional Chrome/Playwright smoke imported:
+  - downscale source `4000 x 3000`
+  - non-16:9 source `512 x 512`
+  - both showed target/output `1344 x 756`
+- Export smoke downloaded the SkinForge ZIP and verified `background.jpg` inside the ZIP is `1344 x 756`.
+- Test server, generated images, downloaded ZIP, extracted ZIP folder, screenshots, and logs were removed.
+
+### Known follow-ups
+
+- Direct launcher `--dry-run-skin` / `--apply-skin` round-trip is still a later phase because the launcher-side command path is not wired into SkinForge yet.
+- EXIF orientation normalization for imported JPG photos should be revisited when photo-heavy workflows are added.
+- Existing legacy skin packs remain modernization backlog and were not re-authored in this phase.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, or protected user data edit was performed.
+
+## 2026-07-09 KST - SkinForge Phase 3 Electron Dry-Run Bridge
+
+### User request
+
+The user asked Codex and Claude to keep moving through the SkinForge launcher-bound redesign and provide only brief reports when each phase is completed.
+
+### Claude consultation
+
+Before implementation, Codex asked Claude to review the proposed Electron bridge. Claude recommended `execFile` with array args, no shell, bounded stdout, temp cleanup in `finally`, narrow preload API, IPC input validation, and a testable bridge helper. After implementation, Claude found no blocker and asked Codex to confirm preload isolation and timeout cleanup. Codex confirmed the BrowserWindow uses `contextIsolation: true`, `nodeIntegration: false`, and `sandbox: true`, then added Windows process-tree cleanup on timeout.
+
+### Implemented
+
+- Added `outputs\SkinForgeEditor\electron\directApplyBridge.cjs`:
+  - Exposes a testable `dryRunSkinBridge` helper.
+  - Validates IPC ZIP bytes and caps input at 80 MB.
+  - Resolves launcher `main.py` from the sibling `PySidePcCafeLauncher` folder, with developer-only `SKINFORGE_LAUNCHER_ROOT` override.
+  - Supports developer-only `SKINFORGE_LAUNCHER_PYTHON` override.
+  - Runs launcher dry-run with `execFile`, `shell: false`, argument arrays, UTF-8, timeout, `windowsHide`, and bounded output.
+  - Writes only to a unique temp directory and removes it in `finally`.
+  - Uses `taskkill /T /F` on Windows timeout paths to reduce orphan process risk.
+  - Returns structured bridge failures for invalid request, launcher missing, timeout, and unexpected errors.
+- Added `outputs\SkinForgeEditor\electron\preload.cjs`:
+  - Exposes only `window.skinforgeDirectApply.dryRunSkin({ filename, bytes })`.
+- Updated `outputs\SkinForgeEditor\electron\main.cjs`:
+  - Registers the dry-run IPC handler.
+  - Loads the preload while keeping context isolation, no node integration, and sandbox mode.
+- Updated `outputs\SkinForgeEditor\src\App.jsx`:
+  - Reuses one `createCurrentSkinBundle()` path for ZIP export and direct-apply review.
+  - Electron sessions call the launcher dry-run bridge and display the real launcher JSON.
+  - Browser/Vite sessions continue using the stub fallback.
+  - Real apply remains disabled.
+- Updated `outputs\SkinForgeEditor\src\directApplyAdapter.js`, `outputs\SkinForgeEditor\src\styles.css`, `outputs\SkinForgeEditor\docs\DIRECT_APPLY_CONTRACT.md`, and `outputs\SkinForgeEditor\README.md` for new statuses, bridge documentation, and current product behavior.
+
+### Validation
+
+- `node --check electron\main.cjs`, `electron\preload.cjs`, and `electron\directApplyBridge.cjs` passed.
+- `pnpm run check:skin-model` passed.
+- `pnpm run build` passed.
+- Bridge unit smoke passed:
+  - generated a valid SkinForge ZIP in memory
+  - called the real launcher `--dry-run-skin`
+  - received `mode = real`, `status = ready`
+- Bridge timeout smoke passed with a temporary slow `main.py` and a short timeout.
+- Browser/Vite stub fallback smoke passed with no console errors.
+- Browser/Vite mocked bridge smoke passed, confirming renderer display of `mode = real`, `status = ready`.
+- Smoke test ports were confirmed closed.
+
+### Known follow-ups
+
+- Implement the real `--apply-skin` launcher path only after backup, atomic write, and reload/restart behavior are designed.
+- Consider a startup sweep for stale `skinforge-dry-run-*` temp directories if Electron is killed mid-run.
+- Decide whether older string-based `contract.schemaVersion` bundles should be accepted or intentionally blocked.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected user data edit, or real skin apply was performed.
+
+## 2026-07-09 KST - SkinForge Phase 3 Launcher Dry-Run CLI
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign through the remaining phases, with brief reports after each completed phase.
+
+### Claude consultation
+
+Codex asked Claude for a post-implementation advisory review after adding a launcher-side dry-run path. Claude found no blocking issue, but asked Codex to harden ZIP path handling, ZIP-bomb guardrails, JSON parse failure behavior, and to record the new schema-version coupling between SkinForge and the launcher. Codex applied those hardening items before closing this slice.
+
+### Implemented
+
+- Updated `outputs\PySidePcCafeLauncher\main.py`:
+  - Added read-only `--dry-run-skin <zip>` handling before `QApplication` startup.
+  - Added structured JSON responses using schema `pc-cafe-launcher-direct-apply/v1`.
+  - Kept `--apply-skin` intentionally blocked with a distinct unsupported response.
+  - Validates ZIP members without extraction:
+    - member count limit
+    - uncompressed member size limit
+    - total uncompressed size limit
+    - internal path safety, including `../`, Windows backslashes, absolute paths, drive paths, duplicate normalized paths, excessive depth, and long names
+    - symlink entries blocked
+    - compression-ratio guardrail
+  - Reads `skin_manifest.json` and the declared patch JSON with bounded reads and `utf-8-sig`.
+  - Treats malformed JSON, duplicate JSON keys, non-object JSON roots, missing assets, and schema/contract mismatch as blocked dry-run results.
+  - Computes a read-only diff against current launcher skin settings; no user-data write is performed.
+- Updated `outputs\SkinForgeEditor\src\launcherSkinSchemaSnapshot.js`:
+  - `LAUNCHER_SKIN_SCHEMA_VERSION` is now numeric `1` so SkinForge exports match the launcher's `contract.schemaVersion` requirement.
+- Updated `outputs\SkinForgeEditor\docs\DIRECT_APPLY_CONTRACT.md`:
+  - `--dry-run-skin` is documented as implemented and read-only.
+  - `--apply-skin` remains a later step, gated by dry-run and backup.
+
+### Important contract note
+
+`contract.schemaVersion` is now a numeric cross-project contract. Current launcher dry-run expects `1`, not `"1"` and not the earlier `"skin-pack-v1"` string. Older SkinForge exports using the string form will be blocked with a structured contract-version error. Future changes should either keep this centralized or intentionally add compatibility handling on both sides.
+
+### Validation
+
+- `ast.parse` for `outputs\PySidePcCafeLauncher\main.py` passed.
+- `python -m py_compile outputs\PySidePcCafeLauncher\main.py` passed.
+- Synthetic valid skin bundle ZIP passed launcher dry-run with status `ready`.
+- Missing ZIP path returned a structured blocked response.
+- Malicious ZIP member tests returned structured blocked responses:
+  - `..\evil.txt`
+  - `C:/temp/evil.txt`
+  - overly deep internal path
+- Duplicate JSON key test returned a structured `JSON 파싱 실패` blocked response.
+- SkinForge-generated ZIP model passed launcher hardened dry-run.
+- `launcher_skin.json` mtime stayed unchanged across dry-run.
+- `pnpm run check:skin-model` passed.
+- `pnpm run build` passed.
+- Temporary smoke ZIP files and Python `__pycache__` were removed.
+
+### Known follow-ups
+
+- Wire SkinForge's direct-apply adapter to call the launcher `--dry-run-skin` path from the Electron shell.
+- Implement real `--apply-skin` only after dry-run success, backup, atomic write, and reload/restart handling are designed.
+- Add compatibility policy if older string-based SkinForge bundles need to remain accepted.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected user data edit, or real skin apply was performed.
+
+## 2026-07-09 KST - SkinForge Phase 3 Direct Apply contract and stub review
+
+### User request
+
+The user asked Codex and Claude to continue the SkinForge redesign toward the final stages without stopping after each small decision, while keeping brief phase-completion reports.
+
+### Claude consultation
+
+Before implementation, Codex asked Claude whether to implement launcher CLI dry-run/apply immediately or start with a safer Phase 3 slice. Claude recommended defining the adapter contract and building SkinForge review UX with a stub first, then adding real `--dry-run-skin`, and leaving `--apply-skin` last after backup/dry-run are in place.
+
+After implementation, Codex sent Claude the summary and validation results. Claude approved closing the first slice with the caveat that the contract must be marked provisional until the launcher CLI exists.
+
+### Implemented
+
+- Added `outputs\SkinForgeEditor\docs\DIRECT_APPLY_CONTRACT.md`.
+  - Defines provisional JSON shape for future `PcCafeLauncher.exe --dry-run-skin <bundle-path>`.
+  - Defines later `--apply-skin` response expectations.
+  - Records safety rules: dry-run read-only, apply gated by dry-run, backup before write, never touch `launcher_apps.json`, ZIP export remains fallback.
+  - Explicitly marks the contract as provisional and launcher-authoritative until real CLI exists.
+- Added `outputs\SkinForgeEditor\src\directApplyAdapter.js`.
+  - Pure in-memory stub only.
+  - No filesystem access.
+  - No launcher process spawn.
+  - Returns `mode = "stub"` and `status = "adapter_stub"` unless export validation is blocked.
+  - Keeps `applyAvailable = false`, `exportZipAvailable = true`, and `backupPlan.willWrite = false`.
+- Updated `outputs\SkinForgeEditor\src\App.jsx`.
+  - Added a `런처 적용 검토` panel in the export/review section.
+  - `적용 전 검토` runs the stub adapter and shows schema, mode, asset counts, planned backup, restart guidance, diff summary, and warnings.
+  - `런처에 바로 적용` remains disabled.
+- Updated `outputs\SkinForgeEditor\src\styles.css` for the direct-apply review panel.
+- Updated `outputs\SkinForgeEditor\scripts\check-skin-model.mjs` with direct-apply stub contract assertions.
+- Updated `outputs\SkinForgeEditor\docs\CUSTOMIZATION_CONTRACT.md` and `outputs\SkinForgeEditor\README.md` to link/direct the contract.
+
+### Validation
+
+- `pnpm run check:skin-model` passed.
+- `pnpm run build` passed.
+- Chrome/Playwright smoke passed:
+  - opened the export/review section
+  - clicked `적용 전 검토`
+  - verified direct-apply status `adapter_stub`
+  - verified displayed schema `pc-cafe-launcher-direct-apply/v1`
+  - verified displayed mode `stub`
+  - verified `launcher_skin.json` backup wording is planned, not performed
+  - no console errors
+- Temporary server logs were removed.
+
+### Known follow-ups
+
+- Implement real launcher `--dry-run-skin` as a read-only CLI path.
+- Wire SkinForge real adapter behind the same contract.
+- Implement `--apply-skin` last, gated by successful dry-run and mandatory backup.
+- Runtime/rendering fidelity remains unvalidated until the launcher CLI exists.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected user data edit, launcher CLI apply, or launcher process call was performed.
+
+## 2026-07-09 KST - SkinForge Phase 2 Compose Canvas
+
+### User request
+
+The user asked Codex and Claude to continue the SkinForge redesign through later phases, with only brief reports after each phase is completed.
+
+### Claude consultation
+
+Before implementation, Codex asked Claude to define the Phase 2 canvas scope. Claude recommended keeping the work narrow: add a layer list, sync list/canvas selection, reuse the existing `*_asset_*` transform state, add keyboard nudging, and defer undo, z-order, grouping, opacity/blend, snapping, arbitrary layer types, and live launcher round-trip validation.
+
+After implementation, Codex sent the summary and validation results to Claude for advisory review. Claude flagged non-blocking caveats around click pass-through, handle reachability, keyboard focus scope, hidden+modified state priority, and preview/launcher drift. Codex addressed the immediate UI/documentation items before closing the phase.
+
+### Implemented
+
+- Updated `outputs\SkinForgeEditor\src\App.jsx`:
+  - Added a canvas panel layer list for launcher asset keys.
+  - Layer rows now select the same `selectedAssetKey` used by the preview transform box.
+  - Clicking editable preview regions while already in the preview section keeps the user in the preview section.
+  - Added focused transform-box keyboard nudge:
+    - Arrow keys: 1 px
+    - Shift+arrow keys: 10 px
+    - Escape: return to background target
+  - Layer rows show default, modified, clamped, and removed states.
+  - Hide/show and per-layer reset use existing `removedAssets` and `*_asset_*` UI keys.
+  - Hidden layers keep transform state so showing them again restores placement.
+- Updated `outputs\SkinForgeEditor\src\styles.css`:
+  - Added layer list styling.
+  - Added transform-box clamped/focus styling.
+  - Made selected transform-box interiors click-through so large frames do not block direct canvas selection.
+  - Kept movement and resize available through the visible label and handles, moved inside the preview to avoid clipping.
+- Updated `outputs\SkinForgeEditor\scripts\check-skin-model.mjs` with assertions that composition `*_asset_*` values survive export model creation.
+- Added `outputs\SkinForgeEditor\docs\PHASE2_COMPOSE_CANVAS.md`.
+- Updated `outputs\SkinForgeEditor\docs\CUSTOMIZATION_CONTRACT.md` with compose canvas ownership, state priority, and interaction guardrails.
+- Updated `outputs\SkinForgeEditor\README.md` to link the Phase 2 note.
+
+### Validation
+
+- `pnpm run check:skin-model` passed.
+- `pnpm run build` passed.
+- Chrome/Playwright smoke passed:
+  - canvas layer list rendered
+  - `main_frame` layer row selected the transform box
+  - focused transform box accepted keyboard nudge
+  - direct preview click selected the `button` layer even under the previously selected large frame overlay
+  - exported ZIP patch contained `main_frame_asset_offset_x = 1` and `main_frame_asset_offset_y = 10`
+  - no console errors
+- Temporary server logs and exported smoke ZIP were removed.
+
+### Known follow-ups
+
+- Undo/redo, z-order, grouping, snapping, opacity/blend, arbitrary layers, and live launcher dry-run remain later phases.
+- Launcher-side dry-run/apply should eventually become the final authority for preview/runtime drift.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, or protected user data edit was performed.
+
+## 2026-07-09 KST - SkinForge Phase 3 Launcher Apply CLI
+
+### User request
+
+The user asked Codex and Claude to keep progressing SkinForge's launcher-bound workflow through the final stages, while only briefly reporting after each completed phase.
+
+### Claude consultation
+
+Before implementation, Codex asked Claude to review the launcher `--apply-skin` design. Claude approved the overall direction and required three guardrails: revalidate and apply from the same opened ZIP handle, back up overwritten `skins/` files as well as `launcher_skin.json`, and keep any app-dir override gated to CLI subcommands only. Codex implemented those guardrails.
+
+### Implemented
+
+- Updated `outputs\PySidePcCafeLauncher\main.py`:
+  - `--apply-skin <zip>` now performs a real launcher-side apply.
+  - Apply reuses the same strict bundle validation path as dry-run, then extracts from the same `ZipFile` handle.
+  - Only referenced `skins/` files are installed.
+  - ZIP paths are still subject to the dry-run path, size, duplicate, symlink, and compression-ratio checks.
+  - Existing `launcher_skin.json` is backed up under `skin_backups\<token>`.
+  - Existing skin files that would be overwritten are backed up under `skin_backups\<token>\files`.
+  - Skin file writes are staged in `.skin_apply_<token>` and moved into place before the final JSON write.
+  - `launcher_skin.json` is written through a temp file and `os.replace`.
+  - Existing `language`, `detail_panel_visible`, `icon_only`, and `icon_size` are preserved.
+  - `launcher_apps.json` is never touched.
+  - `PCCAFE_LAUNCHER_APP_DIR` is honored only by direct-apply CLI subcommands and was added for temp-folder tests.
+  - Apply returns a superset of the dry-run JSON with `applied`, `install`, `backup`, and `rollback` fields.
+- Updated `outputs\SkinForgeEditor\docs\DIRECT_APPLY_CONTRACT.md` and `outputs\SkinForgeEditor\README.md`:
+  - Launcher CLI apply is documented as implemented.
+  - SkinForge UI apply remains disabled until a confirmation/apply bridge is added.
+
+### Validation
+
+- `ast.parse` for `outputs\PySidePcCafeLauncher\main.py` passed.
+- `python -m py_compile outputs\PySidePcCafeLauncher\main.py` passed.
+- Normal apply smoke passed in a temporary app directory using `PCCAFE_LAUNCHER_APP_DIR`:
+  - launcher JSON was updated in the temp app dir
+  - referenced skin files were installed
+  - overwritten skin asset was backed up
+  - previous language/detail/icon-only/icon-size settings were preserved
+  - temp extraction directory was removed
+- Blocked apply smoke passed:
+  - malicious/invalid ZIP was rejected
+  - temp app `launcher_skin.json` stayed unchanged
+  - no backup directory was created
+- Existing real `outputs\PySidePcCafeLauncher\launcher_skin.json` mtime stayed unchanged during tests.
+- Python `__pycache__` was removed after validation.
+
+### Known follow-ups
+
+- Wire SkinForge Electron apply bridge and user confirmation UI.
+- Add a rollback CLI if rollback tokens should become user-facing.
+- Until rollback CLI/UI exists, rollback is manual from `skin_backups\<token>\launcher_skin.json` and `skin_backups\<token>\files`.
+- Consider a startup or maintenance sweep for old `skin_backups` beyond the existing retention cap.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected real user data edit, or SkinForge UI apply was performed.
+
+## 2026-07-09 KST - SkinForge Phase 3 SkinForge Apply Bridge UI
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign toward the final stages, with brief reports after each completed phase.
+
+### Claude consultation
+
+Codex asked Claude for an advisory review after implementation. Claude agreed the real dry-run gate, confirmation step, backup/rollback token display, protected `launcher_apps.json`, and browser stub separation are the right boundary. Claude recommended the next phase should be rollback and parity hardening before packaging or release.
+
+### Implemented
+
+- Updated `outputs\SkinForgeEditor\electron\directApplyBridge.cjs`:
+  - Added `skinforge:apply-skin`.
+  - Reused the temp ZIP, strict bytes validation, `execFile` argument array, UTF-8 stdout parsing, timeout handling, and process-tree kill behavior.
+  - Exposes both `dryRunSkinBridge` and `applySkinBridge`.
+- Updated `outputs\SkinForgeEditor\electron\preload.cjs` and `electron\main.cjs`:
+  - Exposes `window.skinforgeDirectApply.dryRunSkin(...)`.
+  - Exposes `window.skinforgeDirectApply.applySkin(...)`.
+- Updated `outputs\SkinForgeEditor\src\App.jsx`:
+  - Reuses the current export ZIP for dry-run, export, and direct apply.
+  - Enables direct apply only for a real launcher response with status `ready` or `warning` and `actions.applyAvailable = true`.
+  - Requires a user confirmation dialog before applying.
+  - Calls the Electron apply bridge and displays launcher backup path and rollback token.
+  - Keeps browser/Vite fallback as stub-only with direct apply disabled.
+- Updated `outputs\SkinForgeEditor\src\directApplyAdapter.js`, `README.md`, and `docs\DIRECT_APPLY_CONTRACT.md`:
+  - Browser fallback wording now states that only Electron calls the real launcher CLI.
+  - Direct apply bridge is documented as implemented.
+  - Contract remains provisional until rollback UI and hot-reload/parity behavior are finalized.
+
+### Validation
+
+- `ast.parse` for `outputs\PySidePcCafeLauncher\main.py` passed.
+- `node --check electron\main.cjs`, `electron\preload.cjs`, and `electron\directApplyBridge.cjs` passed.
+- `pnpm run check:skin-model` passed.
+- `pnpm run build` passed.
+- Browser/Vite fallback smoke passed:
+  - Export/review section opened.
+  - Local stub review produced `adapter_stub`.
+  - Direct apply stayed disabled.
+  - Updated fallback warning mentioned no `--dry-run-skin` launcher call.
+  - No console warnings/errors.
+- Electron apply bridge smoke passed against a temporary launcher app directory:
+  - Bridge called launcher `--apply-skin`.
+  - Temp `launcher_skin.json` updated.
+  - Temp skin asset installed.
+  - Existing `language` and `icon_size` settings stayed preserved.
+  - Backup path was created.
+- Failed smoke attempts used malformed test ZIP manifests only; temporary test folders were cleaned up.
+
+### Known follow-ups
+
+- Implement user-facing restore from rollback token, likely launcher `--restore-skin <token>` plus SkinForge "revert last apply".
+- Add apply-in-progress guard or lock behavior and verify interrupted/concurrent apply handling.
+- Add a launcher/SkinForge render parity smoke for a small fixture set before packaging direct apply as production-ready.
+- Keep packaging/release deferred until rollback and parity are proven.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected real user data edit, or real installed launcher apply was performed.
+
+## 2026-07-09 KST - SkinForge Phase 6-1 Rollback Restore UX
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign through the final stages, while only giving brief phase-completion reports.
+
+### Claude consultation
+
+Claude recommended rollback and parity hardening before packaging. After the first restore implementation, Claude specifically flagged token path traversal, untrusted `metadata.json`, delete-newly-created safety, interrupted restore behavior, and rollback-of-rollback. Codex addressed the immediate restore safety items before closing the phase.
+
+### Implemented
+
+- Updated `outputs\PySidePcCafeLauncher\main.py`:
+  - Added `--restore-skin <backup-token>`.
+  - Backup tokens must match the generated timestamp/hex format and resolve inside `skin_backups`.
+  - Restore reads `metadata.json` but revalidates every referenced path as a managed `skins/` path.
+  - Restore backs up current state first, producing a new rollback token for rollback-of-rollback.
+  - Restore copies backed-up files back and deletes files that were newly created by the applied skin.
+  - Apply and restore metadata now record SHA256 hashes for written files.
+  - Restore blocks if a managed skin file has changed after apply, preventing deletion or overwrite of possible user edits.
+  - Symlink restore targets and symlink backup files are blocked.
+- Updated `outputs\SkinForgeEditor\electron\directApplyBridge.cjs`, `electron\preload.cjs`, and `electron\main.cjs`:
+  - Added `skinforge:restore-skin`.
+  - Added `window.skinforgeDirectApply.restoreSkin({ token })`.
+- Updated `outputs\SkinForgeEditor\src\App.jsx`:
+  - Added a rollback-token restore button in the direct-apply panel.
+  - Restore is enabled only when a real rollback token and Electron restore bridge exist.
+  - Restore asks for confirmation and displays source token plus restored/deleted file counts.
+- Updated `outputs\SkinForgeEditor\docs\DIRECT_APPLY_CONTRACT.md` and `README.md`:
+  - Documented `--restore-skin`, restore JSON, and restore safety rules.
+
+### Validation
+
+- `ast.parse` for `outputs\PySidePcCafeLauncher\main.py` passed.
+- `python -m py_compile outputs\PySidePcCafeLauncher\main.py` passed, and `__pycache__` was removed.
+- `node --check electron\main.cjs`, `electron\preload.cjs`, and `electron\directApplyBridge.cjs` passed.
+- `pnpm run check:skin-model` passed.
+- `pnpm run build` passed.
+- Launcher CLI smoke passed in temporary app directories:
+  - apply -> restore restored previous `launcher_skin.json`.
+  - overwritten skin asset was restored.
+  - newly created patch file was deleted.
+  - restore produced a new rollback token.
+  - invalid token was blocked.
+  - restore was blocked when a managed skin file was modified after apply; the modified file stayed unchanged.
+- Electron bridge smoke passed:
+  - apply -> restore worked against a temporary app dir.
+- Mock UI smoke passed:
+  - real dry-run enabled apply.
+  - apply enabled rollback restore.
+  - restore displayed the new rollback token.
+
+### Known follow-ups
+
+- Add an explicit apply/restore in-progress guard or lockfile to prevent concurrent command overlap.
+- Add a render parity test that compares SkinForge preview against the real launcher for fixture skins.
+- Consider staged file restore for stronger crash resilience during multi-file restore. Current restore is idempotent for normal re-run paths and protects user-modified files.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected real user data edit, or real installed launcher apply/restore was performed.
+
+## 2026-07-09 KST - SkinForge Phase 7 Preview Render Smoke
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign through final stages, with concise phase-completion reports.
+
+### Claude / agent consultation
+
+Claude MCP name routing was unavailable in this Codex session, so Codex used a read-only subagent review. The subagent agreed that a bounded SkinForge preview render smoke is appropriate before heavier launcher-vs-editor pixel parity, and recommended adding screenshot variance, resolved asset checks, and failed request/page error detection. Codex implemented those hardening items.
+
+### Implemented
+
+- Added `outputs\SkinForgeEditor\scripts\check-preview-render.mjs`:
+  - Starts SkinForge with a temporary Vite server.
+  - Opens the app in Playwright.
+  - Verifies `.launcher-preview` renders at the expected 1344x756 CSS size.
+  - Verifies key launcher-like asset anchors exist.
+  - Verifies dock buttons, icon grid items, and action buttons render.
+  - Verifies wallpaper/frame/button image CSS resolves.
+  - Fails on page errors, console errors, and local request failures.
+  - Captures a temporary preview screenshot, checks PNG shape, and checks color/contrast variance so a blank or solid render cannot pass.
+  - Cleans up temporary screenshots and server/browser state.
+- Added `pnpm run check:preview-render`.
+- Updated `outputs\SkinForgeEditor\README.md` and `docs\DIRECT_APPLY_CONTRACT.md` with the new preview render smoke.
+
+### Validation
+
+- `node --check outputs\SkinForgeEditor\scripts\check-preview-render.mjs` passed.
+- `pnpm run check:preview-render` passed.
+- `pnpm run check:skin-model` passed.
+- `pnpm run check:launcher-contract` passed.
+- `pnpm run build` passed.
+
+### Known follow-ups
+
+- This smoke verifies SkinForge preview health, not Qt launcher pixel parity.
+- A future heavier parity test should render the same fixture through the Qt launcher and compare normalized screenshots after controlling DPI, fonts, and timing.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected real user data edit, or real installed launcher apply/restore was performed.
+
+## 2026-07-09 KST - SkinForge Phase 6-3 Launcher Contract Parity Smoke
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign through final stages, with concise phase-completion reports.
+
+### Claude / agent consultation
+
+Claude MCP name routing was unavailable in this Codex session, so Codex recorded the failed advisory attempt and used a read-only subagent review instead. The subagent recommended adding a no-write assertion to the launcher dry-run parity smoke. Codex implemented that recommendation.
+
+### Implemented
+
+- Added `outputs\SkinForgeEditor\scripts\check-launcher-contract.mjs`:
+  - Builds deterministic SkinForge ZIP fixtures from the same export model used by SkinForge.
+  - Runs the real launcher `--dry-run-skin` with a temporary `PCCAFE_LAUNCHER_APP_DIR`.
+  - Verifies a schema-matching bundle is accepted.
+  - Verifies a schema-mismatched bundle is blocked.
+  - Verifies dry-run does not create `launcher_skin.json`, `skin_backups`, `skins`, or `.skin_apply_restore.lock` in the temporary app dir.
+- Added `pnpm run check:launcher-contract`.
+- Updated `outputs\SkinForgeEditor\README.md` and `docs\DIRECT_APPLY_CONTRACT.md` with the new verification step.
+
+### Validation
+
+- `node --check outputs\SkinForgeEditor\scripts\check-launcher-contract.mjs` passed.
+- `pnpm run check:launcher-contract` passed.
+- `pnpm run check:skin-model` passed before the final no-write assertion addition.
+- `pnpm run build` passed.
+- `ast.parse` for `outputs\PySidePcCafeLauncher\main.py` passed.
+
+### Known follow-ups
+
+- This is a contract/parsing parity smoke, not a pixel-level visual diff.
+- Future render parity should layer screenshot comparison on top of this deterministic bundle path after Qt/Vite timing, DPI, and font variance are controlled.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected real user data edit, or real installed launcher apply/restore was performed.
+
+## 2026-07-09 KST - SkinForge Phase 8 Skin Pack Contract Modernization
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign through final stages, with concise phase-completion reports only.
+
+### Claude / agent consultation
+
+Claude MCP name routing was still unavailable from this Codex session, so Codex used a read-only subagent review for source-safety advice. The reviewer confirmed that `work\...` staging folders should be treated as canonical generated sources and that `outputs\PySidePcCafeLauncher\skins` should not be rewritten during modernization.
+
+### Implemented
+
+- Added `work\modernize_skin_pack_contracts.py` to add explicit skin contract metadata to staging JSON and existing ZIP JSON members.
+- Modernized:
+  - `outputs\Skin_Installer_Pack\Windows Bloom Blue.zip`
+  - `outputs\Skin_Installer_Pack\Stellar Command.zip`
+  - `outputs\Skin_Installer_Pack\Mecha Lobby Blue.zip`
+  - `outputs\Color_Skin_Profile_Pack_v0.1.zip`
+- Updated staging sources under:
+  - `work\windows_bloom_blue_skin`
+  - `work\stellar_command_skin`
+  - `work\skin_installer\payload`
+  - `work\color_skin_profile_pack`
+- Added `outputs\SkinForgeEditor\scripts\check-skin-packs.mjs`.
+- Added `pnpm run check:skin-packs`.
+- Updated `outputs\PySidePcCafeLauncher\docs\SKIN_PACK_SPEC.md` so manifest and patch examples include the required `contract` block.
+- Rewrote `outputs\SkinForgeEditor\docs\SKIN_PACK_MODERNIZATION.md` into a readable English handoff/backlog document because the previous text was mojibake-corrupted.
+- Updated `work\create_windows_bloom_blue_skin.py` and `work\create_stellar_command_skin.py` so copying into launcher runtime/dev skins is opt-in via `--copy-to-launcher-dev-skins`.
+
+### Validation
+
+- `python -m py_compile work\modernize_skin_pack_contracts.py work\create_windows_bloom_blue_skin.py work\create_stellar_command_skin.py` passed.
+- `python -c "import ast; ast.parse(open('outputs\\PySidePcCafeLauncher\\main.py', encoding='utf-8').read())"` passed.
+- `node --check outputs\SkinForgeEditor\scripts\check-skin-packs.mjs` passed.
+- `pnpm run check:skin-packs` passed; all 4 skin ZIPs passed metadata checks and launcher `--dry-run-skin`.
+- `pnpm run check:launcher-contract` passed.
+- `pnpm run check:preview-render` passed.
+- `pnpm run build` passed.
+- One generated `__pycache__` directory was removed.
+
+### Packaging / release
+
+No launcher packaging, GitHub release upload, protected real user data edit, or real installed launcher apply/restore was performed. The only ZIP writes were modernization updates to existing generated skin-pack distribution artifacts.
+
+## 2026-07-09 KST - SkinForge Phase 9-1 Import Asset Guardrails
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign through final stages, with concise phase-completion reports only.
+
+### Claude / agent consultation
+
+Claude MCP name routing was unavailable (`Claude` and `claude` were not reachable), so Codex spawned two read-only explorer agents for Phase 9 advice and continued with a bounded local implementation while waiting. Agent results were not required for this first non-conflicting guardrail slice.
+
+### Implemented
+
+- Updated `outputs\SkinForgeEditor\src\importAdapt.js`:
+  - Made the unsupported-image message generic rather than background-only.
+  - Allows Windows/browser generic `application/octet-stream` images when the filename has a supported `.png`, `.jpg`, `.jpeg`, or `.webp` extension.
+- Updated `outputs\SkinForgeEditor\src\App.jsx`:
+  - Accessory image replacement now uses the same file and dimension guardrails as background import.
+  - Unsupported, empty, oversized, corrupt, or too-large accessory images are rejected before entering preview/export state.
+  - Rejected object URLs are revoked.
+- Updated `outputs\SkinForgeEditor\scripts\check-skin-model.mjs`:
+  - Added coverage for generic Windows-style image MIME handling.
+- Updated `outputs\SkinForgeEditor\docs\PHASE1_IMPORT_ADAPT.md`:
+  - Documented that accessory assets use the same image import guardrails.
+
+### Validation
+
+- `node --check scripts/check-skin-model.mjs` passed.
+- `pnpm run check:skin-model` passed.
+- `pnpm run check:preview-render` passed.
+- `pnpm run build` passed.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected real user data edit, or real installed launcher apply/restore was performed.
+
+## 2026-07-09 KST - SkinForge Phase 9-2 Export Format and ZIP Limit Guardrails
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign through final stages, with concise phase-completion reports only.
+
+### Claude / agent consultation
+
+Read-only explorer agents reviewed Phase 9 risk areas. One pointed out that SkinForge always declares `background.jpg`, but a PNG/WebP imported background could be re-exported as raw PNG/WebP bytes when no adjustment was present. Another pointed out that the launcher dry-run enforces ZIP member/path/size limits that SkinForge should mirror before export/direct-apply.
+
+### Implemented
+
+- Updated `outputs\SkinForgeEditor\src\launcherSkinSchemaSnapshot.js` with launcher ZIP safety limits:
+  - max members 128
+  - max member bytes 16 MiB
+  - max total uncompressed bytes 80 MiB
+  - max JSON bytes 1 MiB
+  - max member name length 180
+  - max member depth 6
+  - max compression ratio 200 snapshot value for parity documentation
+- Updated `outputs\SkinForgeEditor\src\App.jsx`:
+  - `createAdjustedAssetUrl` can now force canvas encoding and throw on bake failure.
+  - Background export always re-encodes to JPEG before writing the declared `background.jpg` member.
+  - Accessory assets keep their original/PNG-preserving path unless they need adjustment baking.
+  - `createCurrentSkinBundle` now stages final entries first, validates launcher ZIP limits, then creates the ZIP only if safe.
+  - Export/direct-apply are blocked with user-visible validation issues when final entries exceed launcher limits or image baking/fetching fails.
+- Updated `outputs\SkinForgeEditor\scripts\check-preview-render.mjs`:
+  - Imports a generated PNG through the real file input.
+  - Exports a ZIP through the UI.
+  - Verifies the declared `background.jpg` member starts with JPEG magic bytes.
+  - Renames the skin to an overlong name and verifies ZIP export is blocked instead of downloaded when generated member paths exceed launcher limits.
+- Updated `outputs\SkinForgeEditor\README.md`, `docs\PHASE1_IMPORT_ADAPT.md`, and `docs\CUSTOMIZATION_CONTRACT.md`.
+
+### Validation
+
+- `node --check scripts\check-preview-render.mjs` passed.
+- `pnpm run check:preview-render` passed, including PNG import to JPEG export parity and overlong ZIP path export blocking.
+- `pnpm run check:skin-model` passed.
+- `pnpm run check:launcher-contract` passed.
+- `pnpm run check:skin-packs` passed.
+- `pnpm run build` passed.
+- `ast.parse` for `outputs\PySidePcCafeLauncher\main.py` passed.
+- Note: `node --check src\App.jsx` is not applicable because Node's syntax checker does not handle the `.jsx` extension directly; Vite build passed instead.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected real user data edit, or real installed launcher apply/restore was performed.
+
+## 2026-07-09 KST - SkinForge Phase 10 Direct Apply Bridge Smoke
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign through final stages, with concise phase-completion reports only.
+
+### Implemented
+
+- Added `outputs\SkinForgeEditor\scripts\check-direct-apply-bridge.mjs`.
+- Added `pnpm run check:direct-apply-bridge`.
+- The smoke imports `electron\directApplyBridge.cjs` directly without launching Electron.
+- It verifies:
+  - launcher JSON parsing can handle wrapped stdout.
+  - launcher `main.py` resolution points to the sibling launcher source.
+  - empty ZIP bytes are rejected before launch.
+  - oversized IPC ZIP bytes are rejected before launch.
+  - invalid restore tokens are rejected before launch.
+  - a valid temporary skin bundle reaches launcher `--dry-run-skin`.
+  - dry-run with temporary `PCCAFE_LAUNCHER_APP_DIR` does not write `launcher_skin.json`, `skin_backups`, `skins`, or `.skin_apply_restore.lock`.
+- Updated `outputs\SkinForgeEditor\README.md` and `docs\DIRECT_APPLY_CONTRACT.md`.
+
+### Validation
+
+- `node --check scripts\check-direct-apply-bridge.mjs` passed.
+- `pnpm run check:direct-apply-bridge` passed.
+- `pnpm run check:launcher-contract` passed.
+- `pnpm run check:preview-render` passed.
+- `pnpm run build` passed.
+- `ast.parse` for `outputs\PySidePcCafeLauncher\main.py` passed.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected real user data edit, real installed launcher apply/restore, or protected user data edit was performed.
+
+## 2026-07-09 KST - SkinForge Phase 11 Portable Package Smoke
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign through final stages, with concise phase-completion reports only.
+
+### Implemented
+
+- Ran `pnpm run package:portable` for SkinForge.
+- Generated `outputs\SkinForgeEditor\release\SkinForge-win32-x64`.
+- Added `outputs\SkinForgeEditor\scripts\check-portable-package.mjs`.
+- Added `pnpm run check:portable-package`.
+- Updated `outputs\SkinForgeEditor\README.md`.
+
+### Validation
+
+- `pnpm run package:portable` passed.
+- Portable package structure check confirmed:
+  - `SkinForge.exe`
+  - `resources\app.asar`
+  - `docs\DIRECT_APPLY_CONTRACT.md`
+  - `docs\CUSTOMIZATION_CONTRACT.md`
+  - `docs\SKIN_PACK_MODERNIZATION.md`
+- `node --check scripts\check-portable-package.mjs` passed.
+- `pnpm run check:portable-package` passed.
+- Generated release folder size was approximately 284 MB.
+
+### Packaging / release
+
+SkinForge portable packaging was performed locally only. No launcher packaging, GitHub release upload, protected real user data edit, real installed launcher apply/restore, or protected user data edit was performed.
+
+## 2026-07-09 KST - SkinForge Phase 12 Final Readiness Sweep
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign through final stages, with concise phase-completion reports only.
+
+### Scope
+
+This phase performed a final local readiness sweep after the SkinForge import/export, launcher contract, direct-apply bridge, skin-pack modernization, and portable package work.
+
+### Validation
+
+- `pnpm run check:skin-model` passed.
+- `pnpm run check:launcher-contract` passed.
+- `pnpm run check:skin-packs` passed.
+- `pnpm run check:direct-apply-bridge` passed.
+- `pnpm run check:portable-package` passed.
+- `pnpm run build` passed.
+- `pnpm run check:preview-render` passed.
+- `ast.parse` for `outputs\PySidePcCafeLauncher\main.py` passed.
+- No `__pycache__` directories remained under `work`, `outputs\PySidePcCafeLauncher`, or `outputs\SkinForgeEditor`.
+
+### Protected data check
+
+- `outputs\PySidePcCafeLauncher\launcher_apps.json` remained at `2026-07-07 02:43:57`.
+- `outputs\PySidePcCafeLauncher\launcher_skin.json` remained at `2026-07-07 02:43:37`.
+- Latest files under `outputs\PySidePcCafeLauncher\skins` remained from `2026-07-05`, so the launcher runtime skin folder was not rewritten by this final sweep.
+
+### Packaging / release
+
+SkinForge portable package output exists under `outputs\SkinForgeEditor\release\SkinForge-win32-x64`. No launcher packaging, GitHub release upload, real installed launcher apply/restore, or protected user data edit was performed.
+
+## 2026-07-09 KST - SkinForge Phase 6-2 Apply/Restore Lock Guard
+
+### User request
+
+The user asked Codex and Claude to continue the launcher-bound SkinForge redesign through final stages, with concise phase-completion reports.
+
+### Claude consultation
+
+Claude previously recommended closing concurrent/interrupted apply risks before packaging. After implementation, Claude said no blocker remained for moving to render parity tests, but noted fast-follow hardening around stale locks and release ownership. Codex added release ownership verification immediately.
+
+### Implemented
+
+- Updated `outputs\PySidePcCafeLauncher\main.py`:
+  - Added launcher-local `.skin_apply_restore.lock`.
+  - `--apply-skin` and `--restore-skin` acquire the lock with `os.O_CREAT | os.O_EXCL`.
+  - Lock metadata records operation, pid, and timestamp.
+  - Lock is released in `finally`.
+  - Release checks that the current process owns the lock before deleting it.
+  - Stale locks older than 30 minutes can be removed before retrying acquisition.
+  - `--dry-run-skin` remains read-only and does not lock.
+- Updated `outputs\SkinForgeEditor\docs\DIRECT_APPLY_CONTRACT.md` with the concurrent-write rule.
+
+### Validation
+
+- `ast.parse` for `outputs\PySidePcCafeLauncher\main.py` passed.
+- `python -m py_compile outputs\PySidePcCafeLauncher\main.py` passed, and `__pycache__` was removed.
+- `pnpm run build` for SkinForge passed.
+- Temporary app-dir smoke passed:
+  - existing lock blocks `--apply-skin`.
+  - normal apply works after lock removal.
+  - existing lock blocks `--restore-skin`.
+  - a foreign lock owned by another pid is not removed by this process.
+
+### Known follow-ups
+
+- A killed apply/restore may leave a fresh lock until it becomes stale. A future `--force-unlock` or PID liveness check can improve operator recovery.
+- Render parity testing is the next high-value phase.
+
+### Packaging / release
+
+No launcher packaging, SkinForge packaging, GitHub release upload, protected real user data edit, or real installed launcher apply/restore was performed.
+
+## 2026-07-09 - SkinForge 이미지 기능 전면 개편 (Claude 주도)
+
+### 경위
+
+- 사용자 요구가 Claude에 직접 접수됨: "이미지를 규격에 구애 받지 않고 불러와서 사용자 입맛대로 편집, 보정 후 스킨으로 적용"하는 에디터 전면 개편.
+- CLAUDE.md 대칭 절차에 따라 Codex MCP 사전 협의를 시도했으나 `codex` 호출이 타임아웃(-32001)으로 2회 실패(사전 1회, 사후 1회). 규칙에 따라 원인을 기록하고 Claude가 직접 진행함.
+- 작업 범위는 `outputs\SkinForgeEditor`로 한정. 런처 코드는 미변경.
+
+### 구현 내용 (5단계, 각 단계 독립 검증)
+
+1. **순수 모듈 추출**: App.jsx의 조정 어휘/헬퍼/이미지 유틸/`createAdjustedAssetUrl`(굽기 엔진)을 `src/assetAdjustments.js`로 무변경 이동.
+2. **범용 가져오기 + 자동 축소**: `src/imageSource.js` 신설. 형식 allowlist 제거(브라우저가 디코드하는 모든 형식 허용: GIF/BMP/AVIF/SVG/ICO 등), EXIF 보정, SVG 결정적 래스터화, 애니메이션 첫 프레임 사용 알림. 최장변 8192px/48MP 초과 시 거부 대신 자동 축소. 하드 거부는 빈 파일/256MB 초과/디코드 실패뿐. `importAdapt.js`의 치수 초과는 error→info로 완화.
+3. **크롭 + 편집 워크스페이스**: `*_asset_crop_x/y/w/h`(원본 대비 %) 어휘를 굽기 엔진에 추가(크롭 부재 시 비트 동일 출력=역호환). `skinModel.js`의 `isAssetAdjustmentKey` 정규식에 crop 키와 누락돼 있던 `canvas_width/height` 추가. `src/components/EditWorkspaceModal.jsx` 풀스크린 모달: 8핸들 크롭+비율 프리셋, 회전/기울임/뒤집기, 기존 색 보정 어휘, 세션 스코프 undo/redo(Ctrl+Z/Y), 150ms 디바운스 단일 자산 미리보기(배경=1344×756+오버레이, 부속=9-slice 칩). styles.css는 `.edit-workspace-*` 블록 추가만.
+4. **.skinforge 프로젝트**: `src/projectFile.js` (`skinforge.project/1`). project.json + originals/(축소 전 원본 바이트). 재열기 시 원본 재디코드+파라미터 자동 복원=비파괴 재편집. 확장자와 무관하게 내용(project.json)으로 스킨 ZIP과 판별. `scripts/check-project-roundtrip.mjs` 신설(`check:project-roundtrip`).
+5. **내보내기 바이트 예산 + 문서**: `encodeCanvasWithinBudget`(배경 JPEG 품질 사다리 0.92→0.6, 부속 PNG 0.85× 반복 축소, 런처 16MB/파일 캡 이하 보장). CUSTOMIZATION_CONTRACT.md(Universal Import Rules, Edit Workspace & Crop, Project File 절 추가), USER_GUIDE.md, userGuide.js, SkinForge CLAUDE.md 체크리스트, README 갱신.
+
+### 검증 결과
+
+- `pnpm run build` + `check:skin-model` + `check:launcher-contract` + `check:preview-render` + `check:skin-packs` + `check:direct-apply-bridge` + `check:project-roundtrip`(신규) 전부 통과.
+- Playwright 스모크: BMP/SVG(고유 크기 없음)/10000×6000 PNG 가져오기(자동 축소 안내 확인), 크롭 드래그→미리보기 갱신→undo/redo→적용→내보낸 patch에 `background_asset_crop_*` 반영, 부속 이미지만 토글 정상.
+- `package:portable` + `check:portable-package` 통과. 패키지 EXE 스모크: AVIF 디코드 지원 확인, GIF 첫 프레임 알림, 편집 워크스페이스 개폐, direct-apply 브리지 노출 확인.
+
+### Codex 후속 확인 요청
+
+- 진행 중이던 Codex 작업과의 충돌 여부 확인(특히 App.jsx를 건드리는 작업이 있었다면 이번 추출로 라인 위치가 크게 바뀜).
+- 스킨 ZIP/patch 스키마는 추가 필드(`*_asset_crop_*`, 기존 tolerant 규칙 내) 외 변경 없음. 런처 dry-run 계약 영향 없음(check:launcher-contract 통과로 확인).
+- Codex MCP 타임아웃 원인 점검 권장(codex mcp-server 응답 지연).
