@@ -62,3 +62,19 @@ PC Cafe Launcher는 PC방 데스크톱처럼 자주 사용하는 프로그램과
 - `launcher_skin.json`: 현재 스킨, 언어, 쉬움/고급 모드, 아이콘 크기, 투명도 설정
 
 배포 패키지에는 개인 로컬 설정 파일이 포함되지 않습니다.
+## English summary
+
+PC Cafe Launcher is a lightweight Windows launcher inspired by PC cafe desktop environments. It organizes frequently used apps, games, shortcuts, URLs, and Steam games into a simple icon-based interface.
+
+### Release package
+
+Download the latest installer ZIP from the GitHub Releases page. The release package includes:
+
+- `PcCafeLauncher_Setup.exe`
+- `README.md`
+- `PcCafeLauncher_User_Guide_KO.pdf`
+- `PcCafeLauncher_Package_Changes.txt`
+
+### Notes
+
+The release package does not include user-local launcher settings or skin packs unless specifically stated in a release.
