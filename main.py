@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+from concurrent.futures import Future
 import csv
 import hashlib
 import json
@@ -11,6 +12,8 @@ import shlex
 import shutil
 import subprocess
 import sys
+from threading import Event, Thread
+import time
 import uuid
 import zipfile
 from dataclasses import asdict, dataclass, field
@@ -73,6 +76,22 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
+from process_control import (
+    ForceTerminateResult,
+    GracefulCloseResult,
+    ProcessIdentity,
+    ProcessSnapshotIndex,
+    canonical_executable_path,
+    canonical_steam_install_directory,
+    command_line_matches_arguments,
+    force_terminate_verified,
+    identity_in_snapshot,
+    match_executable,
+    match_steam_install_directory,
+    request_graceful_close,
+    snapshot_process_index,
+)
+
 try:
     import winreg
 except ImportError:
@@ -81,7 +100,7 @@ except ImportError:
 
 APP_TITLE = "PC Cafe Launcher"
 APP_DISPLAY_TITLE = "PcCafeLauncher"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.1.0"
 SINGLE_INSTANCE_SERVER_NAME = "pc-cafe-launcher-single-instance"
 SINGLE_INSTANCE_ACTIVATE_TOKEN = b"activate"
 SINGLE_INSTANCE_ACTIVATE_MESSAGE = SINGLE_INSTANCE_ACTIVATE_TOKEN + b"\n"
@@ -167,6 +186,25 @@ STATUS_DISPLAY_KEYS = ("search", "category", "selected", "icon_size")
 FAVORITE_ROLE = Qt.ItemDataRole.UserRole + 1
 STEAM_ROLE = Qt.ItemDataRole.UserRole + 2
 ADD_ACTION_ROLE = Qt.ItemDataRole.UserRole + 3
+RUNNING_ROLE = Qt.ItemDataRole.UserRole + 4
+LAUNCH_BLOCKED_ROLE = Qt.ItemDataRole.UserRole + 5
+PROCESS_SCAN_INTERVAL_MS = 1500
+PROCESS_CLOSE_GRACE_SECONDS = 5.0
+DIRECT_LAUNCH_PENDING_SECONDS = 8.0
+STEAM_LAUNCH_PENDING_SECONDS = 20.0
+BROWSER_EXECUTABLE_NAMES = {
+    "arc.exe",
+    "brave.exe",
+    "chrome.exe",
+    "firefox.exe",
+    "floorp.exe",
+    "iexplore.exe",
+    "msedge.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "waterfox.exe",
+    "whale.exe",
+}
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
     "en": {
@@ -207,11 +245,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "icon_source": "Icon source",
         "category": "Category",
         "favorite": "Favorite",
+        "allow_multiple_instances": "Allow multiple launches",
+        "allow_multiple_instances_hint": "Keep launch actions enabled while this program is already running.",
         "save": "Save",
         "run": "Run",
+        "terminate": "Close",
+        "force_terminate": "Force stop",
+        "terminating": "Closing...",
+        "launch_checking": "Checking...",
         "remove": "Remove",
         "location": "Location",
-        "hint": "Double-click an icon or press Run to launch the selected item.",
+        "hint": "Double-click an icon or use the current action button for the selected item.",
         "icon_size_decrease": "Smaller icons",
         "icon_size_increase": "Larger icons",
         "icon_size_decrease_short": "Smaller icons",
@@ -248,6 +292,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "status_favorite_added": "Added to favorites: {name}",
         "status_favorite_removed": "Removed from favorites: {name}",
         "status_launched": "Launched: {name}",
+        "status_running": "Running: {name} ({count} process(es))",
+        "status_launch_blocked": "{name} is already running. Multiple launches are disabled.",
+        "status_launch_checking": "Checking whether {name} is already running...",
+        "status_launch_check_failed": "Could not safely check whether {name} is already running.",
+        "status_terminating": "Close requested: {name}",
+        "status_terminated": "Closed: {name}",
+        "status_terminate_pending": "{name} did not close yet. Use Force stop from the right-click menu if needed.",
+        "status_force_terminated": "Force-stopped: {name}",
         "status_language": "Language changed: {language_name}",
         "status_icon_size": "Icon size: {size}px",
         "add_uri_title": "Add URI",
@@ -334,6 +386,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "launch_error_title": "Launch error",
         "launch_error_message": "Could not launch this item.\n\n{error}",
+        "terminate_title": "Close program",
+        "terminate_message": "Send a normal close request to '{name}' ({count} matching process(es))?",
+        "terminate_not_supported": "This item cannot be closed safely because its process could not be identified.",
+        "terminate_error_title": "Close error",
+        "terminate_error_message": "Could not send a normal close request.\n\n{error}",
+        "force_terminate_title": "Force stop program",
+        "force_terminate_message": (
+            "Force-stop '{name}' ({count} matching process(es))?\n\n"
+            "Unsaved data may be lost. Only the verified matching processes will be stopped."
+        ),
+        "force_terminate_error_message": "Could not force-stop the verified process(es).\n\n{error}",
+        "running_badge_hint": "Running ({count} matching process(es))",
         "remove_title": "Remove",
         "remove_message": "Remove '{name}' from the launcher?",
         "remove_favorite_disabled": "Favorite items are protected. Unfavorite this item before removing it.",
@@ -402,11 +466,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "icon_source": "아이콘 소스",
         "category": "카테고리",
         "favorite": "즐겨찾기",
+        "allow_multiple_instances": "중복 실행 허용",
+        "allow_multiple_instances_hint": "이미 실행 중이어도 실행 동작을 계속 사용할 수 있게 합니다.",
         "save": "저장",
         "run": "실행",
+        "terminate": "종료",
+        "force_terminate": "강제 종료",
+        "terminating": "종료 중…",
+        "launch_checking": "실행 확인 중…",
         "remove": "제거",
         "location": "위치 열기",
-        "hint": "아이콘을 더블 클릭하거나 실행 버튼을 눌러 선택 항목을 실행합니다.",
+        "hint": "아이콘을 더블 클릭하거나 선택 항목의 현재 동작 버튼을 사용합니다.",
         "icon_size_decrease": "아이콘 축소",
         "icon_size_increase": "아이콘 확대",
         "icon_size_decrease_short": "아이콘 축소",
@@ -443,6 +513,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "status_favorite_added": "즐겨찾기에 추가됨: {name}",
         "status_favorite_removed": "즐겨찾기에서 해제됨: {name}",
         "status_launched": "실행됨: {name}",
+        "status_running": "실행 중: {name} (프로세스 {count}개)",
+        "status_launch_blocked": "{name}은(는) 이미 실행 중입니다. 중복 실행이 차단되어 있습니다.",
+        "status_launch_checking": "{name}의 실행 여부를 안전하게 확인하는 중입니다...",
+        "status_launch_check_failed": "{name}의 실행 여부를 안전하게 확인하지 못했습니다.",
+        "status_terminating": "종료 신호 전송됨: {name}",
+        "status_terminated": "종료됨: {name}",
+        "status_terminate_pending": "{name}이(가) 아직 종료되지 않았습니다. 필요하면 우클릭 메뉴의 강제 종료를 사용하세요.",
+        "status_force_terminated": "강제 종료됨: {name}",
         "status_language": "언어 변경됨: {language_name}",
         "status_icon_size": "아이콘 크기: {size}px",
         "add_uri_title": "URI 추가",
@@ -529,6 +607,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         ),
         "launch_error_title": "실행 오류",
         "launch_error_message": "이 항목을 실행하지 못했습니다.\n\n{error}",
+        "terminate_title": "프로그램 종료",
+        "terminate_message": "'{name}'과(와) 일치하는 프로세스 {count}개에 정상 종료 신호를 보낼까요?",
+        "terminate_not_supported": "프로세스를 안전하게 식별할 수 없어 이 항목을 종료할 수 없습니다.",
+        "terminate_error_title": "종료 오류",
+        "terminate_error_message": "정상 종료 신호를 보내지 못했습니다.\n\n{error}",
+        "force_terminate_title": "프로그램 강제 종료",
+        "force_terminate_message": (
+            "'{name}'과(와) 일치하는 프로세스 {count}개를 강제로 종료할까요?\n\n"
+            "저장하지 않은 데이터가 손실될 수 있습니다. 다시 검증된 일치 프로세스만 종료합니다."
+        ),
+        "force_terminate_error_message": "검증된 프로세스를 강제로 종료하지 못했습니다.\n\n{error}",
+        "running_badge_hint": "실행 중 (일치 프로세스 {count}개)",
         "remove_title": "제거",
         "remove_message": "'{name}' 항목을 런처에서 제거할까요?",
         "remove_favorite_disabled": "즐겨찾기 항목은 보호됩니다. 즐겨찾기를 해제한 뒤 제거하세요.",
@@ -3119,6 +3209,83 @@ def is_steam_item(item: "LauncherItem") -> bool:
     return is_steam_uri(item.path)
 
 
+def steam_appid_from_uri(value: str) -> str:
+    match = re.fullmatch(r"steam://rungameid/([1-9][0-9]*)", str(value or "").strip(), re.IGNORECASE)
+    return match.group(1) if match else ""
+
+
+def trusted_steam_install_index(
+    appids: set[str],
+    cancel_requested: Callable[[], bool] | None = None,
+) -> dict[str, str]:
+    requested = {appid for appid in appids if re.fullmatch(r"[1-9][0-9]*", appid)}
+    if not requested:
+        return {}
+    should_cancel = cancel_requested or (lambda: False)
+    libraries: list[Path] = []
+    seen_libraries: set[str] = set()
+    for steam_root in candidate_steam_roots():
+        if should_cancel():
+            return {}
+        for library in steam_library_paths(steam_root):
+            canonical_library = canonical_executable_path(str(library))
+            if canonical_library and canonical_library not in seen_libraries:
+                seen_libraries.add(canonical_library)
+                libraries.append(library)
+
+    resolved: dict[str, str] = {}
+    for appid in sorted(requested):
+        if should_cancel():
+            return {}
+        matches: set[str] = set()
+        for library in libraries:
+            if should_cancel():
+                return {}
+            manifest = library / "steamapps" / f"appmanifest_{appid}.acf"
+            if not manifest.is_file():
+                continue
+            try:
+                data = parse_vdf(manifest.read_text(encoding="utf-8", errors="ignore"))
+            except (OSError, ValueError):
+                continue
+            app_state = data.get("AppState", data)
+            if not isinstance(app_state, dict) or str(app_state.get("appid", "")).strip() != appid:
+                continue
+            install_dir = str(app_state.get("installdir", "")).strip()
+            if (
+                not install_dir
+                or install_dir in {".", ".."}
+                or "/" in install_dir
+                or "\\" in install_dir
+                or ":" in install_dir
+                or os.path.isabs(install_dir)
+            ):
+                continue
+            common_directory = library / "steamapps" / "common"
+            candidate = common_directory / install_dir
+            try:
+                if not candidate.is_dir():
+                    continue
+            except OSError:
+                continue
+            common_path = canonical_executable_path(str(common_directory))
+            candidate_path = canonical_steam_install_directory(str(candidate))
+            if (
+                not common_path
+                or not candidate_path
+                or canonical_executable_path(str(Path(candidate_path).parent)) != common_path
+            ):
+                continue
+            matches.add(candidate_path)
+        if len(matches) == 1:
+            resolved[appid] = next(iter(matches))
+    return resolved
+
+
+def trusted_steam_install_directory(appid: str) -> str:
+    return trusted_steam_install_index({appid}).get(appid, "")
+
+
 def steam_process_running() -> bool:
     if not WINDOWS:
         return False
@@ -3238,6 +3405,54 @@ class SteamImportWorker(QObject):
                 self.failed.emit(str(exc))
 
 
+@dataclass(frozen=True)
+class ItemProcessState:
+    identities: tuple[ProcessIdentity, ...] = ()
+    supported: bool = False
+
+    @property
+    def running(self) -> bool:
+        return bool(self.identities)
+
+
+@dataclass
+class PendingClose:
+    identities: tuple[ProcessIdentity, ...]
+    deadline: float
+
+
+@dataclass(frozen=True)
+class ProcessScanResult:
+    generation: int
+    completed_at: float
+    snapshot: ProcessSnapshotIndex
+    states: dict[str, ItemProcessState]
+    fingerprints: dict[str, tuple[str, ...]]
+
+
+@dataclass
+class PendingLaunchCheck:
+    generation: int
+    fingerprint: tuple[str, ...]
+    target_key: str
+    future: Future[ProcessScanResult]
+
+
+def default_allow_multiple_instances(path: str, category: str = "") -> bool:
+    value = str(path or "").strip()
+    if is_uri(value):
+        return not is_steam_uri(value)
+    executable_name = Path(value).name.casefold()
+    category_name = str(category or "").strip().casefold()
+    return executable_name in BROWSER_EXECUTABLE_NAMES or category_name in {
+        "browser",
+        "browsers",
+        "web",
+        "브라우저",
+        "인터넷",
+    }
+
+
 @dataclass
 class LauncherItem:
     id: str = field(default_factory=lambda: str(uuid.uuid4()))
@@ -3249,6 +3464,7 @@ class LauncherItem:
     icon_path: str = ""
     category: str = "General"
     favorite: bool = False
+    allow_multiple_instances: bool = False
     added_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
 
     @classmethod
@@ -3277,11 +3493,136 @@ class LauncherItem:
         elif isinstance(favorite, str):
             item.favorite = favorite.strip().lower() in {"1", "true", "yes", "on"}
 
+        if "allow_multiple_instances" in data:
+            allow_multiple = data.get("allow_multiple_instances")
+            if isinstance(allow_multiple, bool):
+                item.allow_multiple_instances = allow_multiple
+            elif isinstance(allow_multiple, (int, float)):
+                item.allow_multiple_instances = allow_multiple != 0
+            elif isinstance(allow_multiple, str):
+                item.allow_multiple_instances = allow_multiple.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            item.allow_multiple_instances = default_allow_multiple_instances(item.path, item.category)
+
         item.id = item.id.strip() or str(uuid.uuid4())
         item.name = item.name.strip()
         item.category = item.category.strip() or "General"
         item.name = item.name or Path(item.path).stem or "Untitled"
         return item
+
+
+def item_process_fingerprint(item: LauncherItem) -> tuple[str, ...]:
+    return (
+        item.path.strip(),
+        item.shortcut_path.strip(),
+        item.arguments.strip(),
+        item.working_dir.strip(),
+    )
+
+
+def item_launch_target_key(item: LauncherItem) -> str:
+    appid = steam_appid_from_uri(item.path)
+    if appid:
+        return f"steam:{appid}"
+    raw_path = os.path.expandvars(os.path.expanduser(item.path.strip().strip('"')))
+    executable = os.path.normcase(os.path.normpath(os.path.abspath(raw_path))).casefold() if raw_path else ""
+    arguments = "\0".join(item_process_fingerprint(item)[1:3])
+    return f"exe:{executable}\0{arguments}" if executable else f"path:{item.path.strip().casefold()}"
+
+
+def item_process_state(
+    item: LauncherItem,
+    snapshot: tuple[ProcessIdentity, ...] | ProcessSnapshotIndex,
+    trusted_steam_installs: dict[str, str] | None = None,
+) -> ItemProcessState:
+    if isinstance(snapshot, ProcessSnapshotIndex) and not snapshot.session_verified:
+        return ItemProcessState()
+    path = item.path.strip()
+    if is_steam_item(item):
+        appid = steam_appid_from_uri(path)
+        if not appid:
+            return ItemProcessState()
+        install_directory = (
+            trusted_steam_installs.get(appid, "")
+            if trusted_steam_installs is not None
+            else trusted_steam_install_directory(appid)
+        )
+        if not install_directory:
+            return ItemProcessState()
+        return ItemProcessState(
+            identities=match_steam_install_directory(snapshot, install_directory),
+            supported=True,
+        )
+    if is_uri(path):
+        return ItemProcessState()
+    if Path(path).suffix.casefold() != ".exe":
+        return ItemProcessState()
+    executable = canonical_executable_path(path)
+    if not executable:
+        return ItemProcessState()
+    identities = match_executable(snapshot, executable)
+    if item.arguments.strip():
+        identities = tuple(
+            identity
+            for identity in identities
+            if command_line_matches_arguments(identity, item.arguments)
+        )
+    return ItemProcessState(
+        identities=identities,
+        supported=True,
+    )
+
+
+def build_process_scan_result(
+    generation: int,
+    items: tuple[LauncherItem, ...],
+    cancel_requested: Callable[[], bool],
+) -> ProcessScanResult:
+    snapshot = snapshot_process_index(cancel_requested)
+    if not snapshot.session_verified:
+        raise RuntimeError("The current Windows session could not be verified.")
+    if cancel_requested():
+        raise RuntimeError("Process scan cancelled.")
+    steam_appids = {
+        appid
+        for item in items
+        if (appid := steam_appid_from_uri(item.path))
+    }
+    trusted_installs = trusted_steam_install_index(steam_appids, cancel_requested)
+    states = {
+        item.id: item_process_state(item, snapshot, trusted_installs)
+        for item in items
+    }
+    fingerprints = {item.id: item_process_fingerprint(item) for item in items}
+    return ProcessScanResult(
+        generation=generation,
+        completed_at=time.monotonic(),
+        snapshot=snapshot,
+        states=states,
+        fingerprints=fingerprints,
+    )
+
+
+def submit_daemon_future(
+    function: Callable[..., ProcessScanResult],
+    *args: Any,
+) -> Future[ProcessScanResult]:
+    future: Future[ProcessScanResult] = Future()
+
+    def run() -> None:
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            result = function(*args)
+        except BaseException as exc:
+            if not future.cancelled():
+                future.set_exception(exc)
+        else:
+            if not future.cancelled():
+                future.set_result(result)
+
+    Thread(target=run, name="pccafe-process-scan", daemon=True).start()
+    return future
 
 
 class LauncherStore:
@@ -3527,6 +3868,7 @@ def item_from_path(path: str, shortcut_data: dict[str, str] | None = None) -> La
         elif info.get("TargetPath") and Path(info["TargetPath"]).exists():
             item.icon_path = info["TargetPath"]
 
+    item.allow_multiple_instances = default_allow_multiple_instances(item.path, item.category)
     return item
 
 
@@ -3686,6 +4028,31 @@ class IconOnlyItemDelegate(QStyledItemDelegate):
         painter.setBrush(QColor(255, 255, 255, 245))
         painter.drawEllipse(upper, size * 0.09, size * 0.09)
 
+    def draw_running_badge(self, painter: QPainter, item_rect: QRect, palette: dict[str, str]) -> None:
+        badge_size = self.badge_size_for_item_rect(item_rect)
+        rect = QRect(
+            item_rect.right() - badge_size + 1,
+            item_rect.bottom() - badge_size + 1,
+            badge_size,
+            badge_size,
+        )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 130))
+        painter.drawEllipse(rect.translated(1, 1))
+        fill = QColor("#27d17f")
+        fill.setAlpha(245)
+        border = qcolor(palette["text"])
+        border.setAlpha(235)
+        painter.setPen(QPen(border, 1.2))
+        painter.setBrush(fill)
+        painter.drawEllipse(rect)
+        dot_size = max(4, int(badge_size * 0.32))
+        dot_rect = QRect(0, 0, dot_size, dot_size)
+        dot_rect.moveCenter(rect.center())
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 245))
+        painter.drawEllipse(dot_rect)
+
     def paint(self, painter: QPainter, option, index) -> None:  # noqa: ANN001
         widget = option.widget
         window = widget.window() if widget is not None else None
@@ -3723,7 +4090,12 @@ class IconOnlyItemDelegate(QStyledItemDelegate):
                 icon_width,
                 icon_height,
             )
-            mode = QIcon.Mode.Normal if option.state & QStyle.StateFlag.State_Enabled else QIcon.Mode.Disabled
+            launch_blocked = bool(index.data(LAUNCH_BLOCKED_ROLE))
+            mode = (
+                QIcon.Mode.Normal
+                if option.state & QStyle.StateFlag.State_Enabled and not launch_blocked
+                else QIcon.Mode.Disabled
+            )
             state = QIcon.State.On if selected else QIcon.State.Off
             icon.paint(painter, icon_rect, Qt.AlignmentFlag.AlignCenter, mode, state)
 
@@ -3738,6 +4110,9 @@ class IconOnlyItemDelegate(QStyledItemDelegate):
                 self.draw_favorite_badge(painter, favorite_rect, palette)
             elif show_favorite_hint:
                 self.draw_favorite_badge(painter, favorite_rect.adjusted(-2, -2, 2, 2), palette, active=False)
+
+        if bool(index.data(RUNNING_ROLE)):
+            self.draw_running_badge(painter, item_rect, palette)
 
         painter.restore()
 
@@ -4160,11 +4535,13 @@ class UriDialog(QDialog):
         super().accept()
 
     def to_item(self) -> LauncherItem:
-        return LauncherItem(
+        item = LauncherItem(
             name=self.name_edit.text().strip(),
             path=self.uri_edit.text().strip(),
             category=self.category_combo.currentText().strip() or "General",
         )
+        item.allow_multiple_instances = default_allow_multiple_instances(item.path, item.category)
+        return item
 
 
 class SkinPreviewWidget(QWidget):
@@ -4758,6 +5135,19 @@ class MainWindow(QMainWindow):
         self.asset_button_icon_cache: dict[tuple[str, int, int, int], tuple[QIcon, QSize]] = {}
         self.generated_button_icon_cache: dict[tuple[str, int, tuple[tuple[str, str], ...]], tuple[QIcon, QSize]] = {}
         self.search_text_cache: dict[str, tuple[tuple[str, str, str, str], str]] = {}
+        self.list_items_by_id: dict[str, QListWidgetItem] = {}
+        self.process_snapshot = ProcessSnapshotIndex.build(())
+        self.process_states: dict[str, ItemProcessState] = {}
+        self.pending_closes: dict[str, PendingClose] = {}
+        self.pending_launch_checks: dict[str, PendingLaunchCheck] = {}
+        self.launch_cooldowns: dict[str, float] = {}
+        self.process_scan_future: Future[ProcessScanResult] | None = None
+        self.process_scan_generation = 0
+        self.process_snapshot_completed_at = 0.0
+        self.process_scan_busy = False
+        self.process_scan_error = ""
+        self._process_monitor_closed = False
+        self._process_cancel_event = Event()
         self.steam_import_thread: QThread | None = None
         self.steam_import_worker: SteamImportWorker | None = None
         self._close_after_steam_import = False
@@ -4778,6 +5168,10 @@ class MainWindow(QMainWindow):
         self.refresh_timer.setSingleShot(True)
         self.refresh_timer.setInterval(140)
         self.refresh_timer.timeout.connect(self.refresh_list)
+        self.process_status_timer = QTimer(self)
+        self.process_status_timer.setTimerType(Qt.TimerType.CoarseTimer)
+        self.process_status_timer.setInterval(PROCESS_SCAN_INTERVAL_MS)
+        self.process_status_timer.timeout.connect(self.request_process_scan)
 
         self.setWindowTitle(APP_TITLE)
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, False)
@@ -4795,10 +5189,57 @@ class MainWindow(QMainWindow):
         self.refresh_categories()
         self.refresh_list()
         self.set_detail_enabled(False)
+        self.process_status_timer.start()
+        QTimer.singleShot(0, self.request_process_scan)
         if self.icon_only:
             self.apply_icon_only_mode(True, save=False, show_status=False)
         elif not self.skin.detail_panel_visible:
             self.resize_for_detail_panel(False)
+
+    def request_process_scan(self) -> None:
+        if self._process_monitor_closed or self.process_scan_busy:
+            return
+        self.process_scan_busy = True
+        self.process_scan_generation += 1
+        items = tuple(LauncherItem(**asdict(item)) for item in self.store.items)
+        self.process_scan_future = submit_daemon_future(
+            build_process_scan_result,
+            self.process_scan_generation,
+            items,
+            self._process_cancel_event.is_set,
+        )
+        QTimer.singleShot(25, self.poll_process_scan)
+
+    def poll_process_scan(self) -> None:
+        future = self.process_scan_future
+        if future is None:
+            self.process_scan_busy = False
+            return
+        if not future.done():
+            if not self._process_monitor_closed:
+                QTimer.singleShot(25, self.poll_process_scan)
+            return
+        self.process_scan_busy = False
+        self.process_scan_future = None
+        if self._process_monitor_closed:
+            return
+        try:
+            result = future.result()
+        except Exception as exc:
+            self.process_scan_error = str(exc)
+            return
+        if not isinstance(result, ProcessScanResult):
+            self.process_scan_error = "Invalid process snapshot."
+            return
+        self.process_scan_error = ""
+        self.apply_process_scan_result(result)
+
+    def apply_process_scan_result(self, result: ProcessScanResult) -> None:
+        if result.completed_at < self.process_snapshot_completed_at:
+            return
+        self.process_snapshot_completed_at = result.completed_at
+        self.process_snapshot = result.snapshot
+        self.update_runtime_process_states(result.states, result.fingerprints)
 
     def setup_tray_icon(self) -> None:
         if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -4889,6 +5330,14 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: ANN001
         if self.tray_icon is not None:
             self.tray_icon.hide()
+        self.process_status_timer.stop()
+        self._process_monitor_closed = True
+        self._process_cancel_event.set()
+        if self.process_scan_future is not None:
+            self.process_scan_future.cancel()
+        for pending_launch in self.pending_launch_checks.values():
+            pending_launch.future.cancel()
+        self.pending_launch_checks.clear()
         thread = self.steam_import_thread
         if thread is not None and thread.isRunning():
             self._close_after_steam_import = True
@@ -5248,6 +5697,8 @@ class MainWindow(QMainWindow):
         self.category_edit = QComboBox()
         self.category_edit.setEditable(True)
         self.favorite_check = QCheckBox("Favorite")
+        self.allow_multiple_check = QCheckBox("Allow multiple launches")
+        self.allow_multiple_check.setToolTip(self.t("allow_multiple_instances_hint"))
         for hidden_control in [
             self.shortcut_path_edit,
             self.arguments_edit,
@@ -5263,6 +5714,7 @@ class MainWindow(QMainWindow):
         self.category_label = QLabel("Category")
         layout.addWidget(self.category_label)
         layout.addWidget(self.category_edit)
+        layout.addWidget(self.allow_multiple_check)
 
         button_grid = QGridLayout()
         button_grid.setHorizontalSpacing(10)
@@ -5957,9 +6409,10 @@ class MainWindow(QMainWindow):
         button.setAccessibleName(label)
 
     def apply_detail_button_visuals(self) -> None:
+        run_key, run_icon = self.selected_run_button_visual()
         buttons = [
             (self.save_button, "save", QStyle.StandardPixmap.SP_DialogSaveButton),
-            (self.run_button, "run", QStyle.StandardPixmap.SP_MediaPlay),
+            (self.run_button, run_key, run_icon),
             (self.remove_button, "remove", QStyle.StandardPixmap.SP_TrashIcon),
             (self.location_button, "location", QStyle.StandardPixmap.SP_DirOpenIcon),
         ]
@@ -5974,9 +6427,10 @@ class MainWindow(QMainWindow):
             )
 
     def apply_compact_button_visuals(self) -> None:
+        run_key, run_icon = self.selected_run_button_visual()
         buttons = [
             (self.compact_save_button, "save", QStyle.StandardPixmap.SP_DialogSaveButton),
-            (self.compact_run_button, "run", QStyle.StandardPixmap.SP_MediaPlay),
+            (self.compact_run_button, run_key, run_icon),
             (self.compact_remove_button, "remove", QStyle.StandardPixmap.SP_TrashIcon),
             (self.compact_location_button, "location", QStyle.StandardPixmap.SP_DirOpenIcon),
         ]
@@ -5990,6 +6444,19 @@ class MainWindow(QMainWindow):
                 max_image_height=ACTION_ICON_SIZE,
                 force_icon_only=True,
             )
+
+    def selected_run_button_visual(self) -> tuple[str, QStyle.StandardPixmap]:
+        if self.selected_id in self.pending_closes:
+            return "terminating", QStyle.StandardPixmap.SP_MediaStop
+        item = self.store.get(self.selected_id)
+        state = self.runtime_state_for_item(item)
+        if state.running:
+            return "terminate", QStyle.StandardPixmap.SP_MediaStop
+        if item is not None and not item.allow_multiple_instances and (
+            self.launch_target_check_pending(item) or self.launch_cooldown_active(item)
+        ):
+            return "launch_checking", QStyle.StandardPixmap.SP_BrowserReload
+        return "run", QStyle.StandardPixmap.SP_MediaPlay
 
     def apply_filter_button_visuals(self) -> None:
         buttons = [
@@ -6072,11 +6539,11 @@ class MainWindow(QMainWindow):
         self.list_widget.customContextMenuRequested.connect(self.open_context_menu)
 
         self.save_button.clicked.connect(self.save_selected)
-        self.run_button.clicked.connect(self.launch_selected)
+        self.run_button.clicked.connect(self.activate_selected)
         self.remove_button.clicked.connect(self.remove_selected)
         self.location_button.clicked.connect(self.open_location)
         self.compact_save_button.clicked.connect(self.save_selected)
-        self.compact_run_button.clicked.connect(self.launch_selected)
+        self.compact_run_button.clicked.connect(self.activate_selected)
         self.compact_remove_button.clicked.connect(self.remove_selected)
         self.compact_location_button.clicked.connect(self.open_location)
 
@@ -6277,6 +6744,8 @@ class MainWindow(QMainWindow):
                 self.field_labels[label].setText(self.t(key))
         self.category_label.setText(self.t("category"))
         self.favorite_check.setText(self.t("favorite"))
+        self.allow_multiple_check.setText(self.t("allow_multiple_instances"))
+        self.allow_multiple_check.setToolTip(self.t("allow_multiple_instances_hint"))
         self.save_button.setText(self.t("save"))
         self.run_button.setText(self.t("run"))
         self.remove_button.setText(self.t("remove"))
@@ -6296,6 +6765,7 @@ class MainWindow(QMainWindow):
         self.hint_label.setText(self.t("hint"))
         self.apply_detail_button_visuals()
         self.apply_compact_button_visuals()
+        self.update_launch_controls(self.store.get(self.selected_id))
         self.update_remove_controls(self.store.get(self.selected_id))
         self.refresh_status_display()
 
@@ -6981,6 +7451,172 @@ class MainWindow(QMainWindow):
     def schedule_refresh_list(self) -> None:
         self.refresh_timer.start()
 
+    def runtime_state_for_item(self, item: LauncherItem | None) -> ItemProcessState:
+        if item is None:
+            return ItemProcessState()
+        return self.process_states.get(item.id, ItemProcessState())
+
+    def launch_cooldown_active(self, item: LauncherItem) -> bool:
+        target_key = item_launch_target_key(item)
+        deadline = self.launch_cooldowns.get(target_key, 0.0)
+        if deadline <= time.monotonic():
+            self.launch_cooldowns.pop(target_key, None)
+            return False
+        return True
+
+    def launch_check_pending(self, item: LauncherItem) -> bool:
+        pending = self.pending_launch_checks.get(item.id)
+        return (
+            pending is not None
+            and pending.fingerprint == item_process_fingerprint(item)
+        )
+
+    def launch_target_check_pending(self, item: LauncherItem) -> bool:
+        target_key = item_launch_target_key(item)
+        return any(pending.target_key == target_key for pending in self.pending_launch_checks.values())
+
+    def item_launch_blocked(self, item: LauncherItem, state: ItemProcessState | None = None) -> bool:
+        if item.allow_multiple_instances:
+            return False
+        current_state = state or self.runtime_state_for_item(item)
+        return (
+            current_state.running
+            or self.launch_target_check_pending(item)
+            or self.launch_cooldown_active(item)
+        )
+
+    def item_tooltip_parts(self, item: LauncherItem, state: ItemProcessState) -> list[str]:
+        parts = [item.name]
+        if state.running:
+            parts.append(self.t("running_badge_hint", count=len(state.identities)))
+        elif not item.allow_multiple_instances and (
+            self.launch_target_check_pending(item) or self.launch_cooldown_active(item)
+        ):
+            parts.append(self.t("launch_checking"))
+        if item.favorite:
+            parts.append(self.t("favorite"))
+        parts.extend([item.category, item.path])
+        if not self.icon_only:
+            parts.append(self.t("favorite_badge_hint"))
+        return [part for part in parts if part]
+
+    def update_visible_item_runtime(self, item: LauncherItem) -> None:
+        list_item = self.list_items_by_id.get(item.id)
+        if list_item is None:
+            return
+        state = self.runtime_state_for_item(item)
+        running = state.running
+        list_item.setData(RUNNING_ROLE, running)
+        list_item.setData(LAUNCH_BLOCKED_ROLE, self.item_launch_blocked(item, state))
+        accessible_text = item.name
+        if running:
+            accessible_text = f"{item.name}, {self.t('running_badge_hint', count=len(state.identities))}"
+        elif not item.allow_multiple_instances and (
+            self.launch_target_check_pending(item) or self.launch_cooldown_active(item)
+        ):
+            accessible_text = f"{item.name}, {self.t('launch_checking')}"
+        list_item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible_text)
+        list_item.setToolTip("\n".join(self.item_tooltip_parts(item, state)))
+        list_item.setStatusTip(
+            self.t("running_badge_hint", count=len(state.identities))
+            if running
+            else ("" if self.icon_only else self.t("favorite_badge_hint"))
+        )
+        visual_rect = self.list_widget.visualItemRect(list_item)
+        if not visual_rect.isNull():
+            self.list_widget.viewport().update(visual_rect)
+
+    def update_runtime_process_states(
+        self,
+        scanned_states: dict[str, ItemProcessState] | None = None,
+        scanned_fingerprints: dict[str, tuple[str, ...]] | None = None,
+    ) -> None:
+        previous_states = self.process_states
+        if scanned_states is None:
+            snapshot = (
+                self.process_snapshot
+                if isinstance(self.process_snapshot, ProcessSnapshotIndex)
+                else ProcessSnapshotIndex.build(self.process_snapshot)
+            )
+            next_states = {
+                item.id: item_process_state(item, snapshot)
+                for item in self.store.items
+            }
+        else:
+            fingerprints = scanned_fingerprints or {}
+            next_states = {
+                item.id: (
+                    scanned_states.get(item.id, ItemProcessState())
+                    if fingerprints.get(item.id) == item_process_fingerprint(item)
+                    else ItemProcessState()
+                )
+                for item in self.store.items
+            }
+        changed_ids = {
+            item_id
+            for item_id, state in next_states.items()
+            if previous_states.get(item_id, ItemProcessState()) != state
+        }
+        changed_ids.update(item_id for item_id in previous_states if item_id not in next_states)
+        self.process_states = next_states
+        now = time.monotonic()
+        for item in self.store.items:
+            target_key = item_launch_target_key(item)
+            if next_states[item.id].running and target_key in self.launch_cooldowns:
+                self.launch_cooldowns.pop(target_key, None)
+                changed_ids.add(item.id)
+        expired_targets = {
+            target_key
+            for target_key, deadline in self.launch_cooldowns.items()
+            if deadline <= now
+        }
+        for target_key in expired_targets:
+            self.launch_cooldowns.pop(target_key, None)
+            changed_ids.update(
+                item.id
+                for item in self.store.items
+                if item_launch_target_key(item) == target_key
+            )
+
+        for item_id, pending in list(self.pending_closes.items()):
+            remaining = tuple(
+                identity
+                for identity in pending.identities
+                if identity_in_snapshot(identity, self.process_snapshot)
+            )
+            item = self.store.get(item_id)
+            if not remaining:
+                self.pending_closes.pop(item_id, None)
+                changed_ids.add(item_id)
+                if item is not None:
+                    self.statusBar().showMessage(self.t("status_terminated", name=item.name))
+            elif now >= pending.deadline:
+                self.pending_closes.pop(item_id, None)
+                changed_ids.add(item_id)
+                if item is not None:
+                    self.statusBar().showMessage(self.t("status_terminate_pending", name=item.name))
+            elif remaining != pending.identities:
+                self.pending_closes[item_id] = PendingClose(remaining, pending.deadline)
+                changed_ids.add(item_id)
+
+        for item_id in changed_ids:
+            item = self.store.get(item_id)
+            if item is not None:
+                self.update_visible_item_runtime(item)
+        if self.selected_id in changed_ids:
+            self.update_launch_controls(self.store.get(self.selected_id))
+
+    def update_launch_controls(self, item: LauncherItem | None) -> None:
+        enabled = item is not None and item.id not in self.pending_closes
+        if item is not None:
+            state = self.runtime_state_for_item(item)
+            if not state.running and self.item_launch_blocked(item, state):
+                enabled = False
+        for button in [self.run_button, self.compact_run_button]:
+            button.setEnabled(enabled)
+        self.apply_detail_button_visuals()
+        self.apply_compact_button_visuals()
+
     def prune_item_caches(self) -> None:
         item_ids = {item.id for item in self.store.items}
         stale_ids = [item_id for item_id in self.search_text_cache if item_id not in item_ids]
@@ -7014,6 +7650,8 @@ class MainWindow(QMainWindow):
         list_item.setData(ADD_ACTION_ROLE, True)
         list_item.setData(FAVORITE_ROLE, False)
         list_item.setData(STEAM_ROLE, False)
+        list_item.setData(RUNNING_ROLE, False)
+        list_item.setData(LAUNCH_BLOCKED_ROLE, False)
         list_item.setData(Qt.ItemDataRole.AccessibleTextRole, self.t("add_program"))
         list_item.setSizeHint(self.list_widget.gridSize())
         list_item.setToolTip(self.t("add_program"))
@@ -7056,6 +7694,7 @@ class MainWindow(QMainWindow):
 
         self.prune_item_caches()
         self.list_widget.clear()
+        self.list_items_by_id.clear()
         if not self.icon_only:
             self.list_widget.addItem(self.create_add_list_item())
         filtered = []
@@ -7072,20 +7711,30 @@ class MainWindow(QMainWindow):
         filtered.sort(key=lambda item: (not item.favorite, item.category.lower(), item.name.lower()))
         icon_cell_size = self.list_widget.gridSize()
         for item in filtered:
+            state = self.runtime_state_for_item(item)
             list_item = QListWidgetItem(self.icon_for_item(item), "")
             list_item.setData(Qt.ItemDataRole.UserRole, item.id)
             list_item.setData(FAVORITE_ROLE, item.favorite)
             list_item.setData(STEAM_ROLE, is_steam_item(item))
-            list_item.setData(Qt.ItemDataRole.AccessibleTextRole, item.name)
+            list_item.setData(RUNNING_ROLE, state.running)
+            list_item.setData(LAUNCH_BLOCKED_ROLE, self.item_launch_blocked(item, state))
+            accessible_text = item.name
+            if state.running:
+                accessible_text = f"{item.name}, {self.t('running_badge_hint', count=len(state.identities))}"
+            elif not item.allow_multiple_instances and (
+                self.launch_target_check_pending(item) or self.launch_cooldown_active(item)
+            ):
+                accessible_text = f"{item.name}, {self.t('launch_checking')}"
+            list_item.setData(Qt.ItemDataRole.AccessibleTextRole, accessible_text)
             list_item.setSizeHint(icon_cell_size)
-            tooltip_parts = [item.name, item.category, item.path]
-            if item.favorite:
-                tooltip_parts.insert(1, self.t("favorite"))
-            if not self.icon_only:
-                tooltip_parts.append(self.t("favorite_badge_hint"))
-            list_item.setToolTip("\n".join(part for part in tooltip_parts if part))
-            list_item.setStatusTip("" if self.icon_only else self.t("favorite_badge_hint"))
+            list_item.setToolTip("\n".join(self.item_tooltip_parts(item, state)))
+            list_item.setStatusTip(
+                self.t("running_badge_hint", count=len(state.identities))
+                if state.running
+                else ("" if self.icon_only else self.t("favorite_badge_hint"))
+            )
             self.list_widget.addItem(list_item)
+            self.list_items_by_id[item.id] = list_item
             if item.id == selected_id:
                 list_item.setSelected(True)
                 self.list_widget.setCurrentItem(list_item)
@@ -7200,8 +7849,10 @@ class MainWindow(QMainWindow):
         self.icon_path_edit.setText(item.icon_path)
         self.category_edit.setCurrentText(item.category)
         self.favorite_check.setChecked(item.favorite)
+        self.allow_multiple_check.setChecked(item.allow_multiple_instances)
         self.path_manually_edited = False
         self.set_detail_enabled(True)
+        self.update_launch_controls(item)
         self.update_location_controls(item)
         self.statusBar().showMessage(self.t("status_selected", name=item.name))
 
@@ -7222,6 +7873,7 @@ class MainWindow(QMainWindow):
             edit.clear()
         self.category_edit.setCurrentText("General")
         self.favorite_check.setChecked(False)
+        self.allow_multiple_check.setChecked(False)
         self.path_manually_edited = False
 
     def set_detail_enabled(self, enabled: bool) -> None:
@@ -7234,6 +7886,7 @@ class MainWindow(QMainWindow):
             self.icon_path_edit,
             self.category_edit,
             self.favorite_check,
+            self.allow_multiple_check,
             self.save_button,
             self.run_button,
             self.remove_button,
@@ -7245,6 +7898,7 @@ class MainWindow(QMainWindow):
         ]
         for control in controls:
             control.setEnabled(enabled)
+        self.update_launch_controls(self.store.get(self.selected_id) if enabled else None)
         self.update_remove_controls(self.store.get(self.selected_id) if enabled else None)
         if not enabled:
             self.update_location_controls(None)
@@ -7404,10 +8058,14 @@ class MainWindow(QMainWindow):
             uri = game["uri"]
             existing = existing_by_path.get(uri.lower())
             if existing:
+                changed = False
                 if game["icon_path"] and not existing.icon_path.strip():
                     existing.icon_path = game["icon_path"]
-                    if game["install_path"] and not existing.working_dir.strip():
-                        existing.working_dir = game["install_path"]
+                    changed = True
+                if game["install_path"] and not existing.working_dir.strip():
+                    existing.working_dir = game["install_path"]
+                    changed = True
+                if changed:
                     updated_items.append(existing)
                 continue
             item = LauncherItem(
@@ -7450,6 +8108,7 @@ class MainWindow(QMainWindow):
             message,
         )
         self.statusBar().showMessage(message)
+        self.request_process_scan()
 
     def show_steam_login_status(self) -> None:
         status = steam_login_status()
@@ -7493,6 +8152,8 @@ class MainWindow(QMainWindow):
         if not item:
             return
 
+        old_process_fingerprint = item_process_fingerprint(item)
+        old_target_key = item_launch_target_key(item)
         name = self.name_edit.text().strip()
         path = self.path_edit.text().strip()
         if not name or not path:
@@ -7527,47 +8188,299 @@ class MainWindow(QMainWindow):
         item.icon_path = self.icon_path_edit.text().strip()
         item.category = self.category_edit.currentText().strip() or "General"
         item.favorite = self.favorite_check.isChecked()
+        item.allow_multiple_instances = self.allow_multiple_check.isChecked()
 
         if not self.store.save():
             self.on_selection_changed(self.list_widget.currentItem(), None)
             return
+        if item_process_fingerprint(item) != old_process_fingerprint:
+            self.process_states.pop(item.id, None)
+            self.pending_closes.pop(item.id, None)
+            pending_launch = self.pending_launch_checks.pop(item.id, None)
+            if pending_launch is not None:
+                pending_launch.future.cancel()
+            self.launch_cooldowns.pop(old_target_key, None)
+            self.launch_cooldowns.pop(item_launch_target_key(item), None)
         self.refresh_categories()
         self.refresh_list()
         self.select_item(item.id)
         self.path_manually_edited = False
         self.statusBar().showMessage(self.t("status_saved", name=item.name))
+        self.request_process_scan()
+
+    def activate_selected(self) -> None:
+        item = self.store.get(self.selected_id)
+        if item is None:
+            return
+        if self.runtime_state_for_item(item).running:
+            self.request_item_close(item.id)
+        else:
+            self.launch_item(item)
 
     def launch_selected(self) -> None:
         item = self.store.get(self.selected_id)
-        if item:
+        if item is not None:
+            self.launch_item(item)
+
+    def launch_item_by_id(self, item_id: str) -> None:
+        item = self.store.get(item_id)
+        if item is not None:
             self.launch_item(item)
 
     def launch_item(self, item: LauncherItem) -> None:
+        state = self.runtime_state_for_item(item)
+        if self.item_launch_blocked(item, state):
+            status_key = (
+                "status_launch_blocked"
+                if state.running
+                else "status_launch_checking"
+            )
+            self.statusBar().showMessage(self.t(status_key, name=item.name))
+            self.update_visible_item_runtime(item)
+            self.update_launch_controls(self.store.get(self.selected_id))
+            return
+        if item.allow_multiple_instances:
+            self.execute_item_launch(item)
+            return
+        self.start_single_launch_check(item)
+
+    def launch_parameters(self, item: LauncherItem) -> tuple[str, str, str] | None:
         shortcut_path = item.shortcut_path.strip()
         path = shortcut_path or item.path.strip()
         arguments = "" if shortcut_path else item.arguments.strip()
         if not path:
-            return
+            return None
         if not is_uri(path) and not Path(path).exists():
             QMessageBox.warning(self, self.t("not_found_title"), self.t("not_found_message", path=path))
-            return
-
-        if is_steam_uri(path) and steam_login_needs_attention():
-            QMessageBox.information(
-                self,
-                self.t("steam_login_required_title"),
-                self.t("steam_login_required_message"),
-            )
+            return None
 
         working_dir = item.working_dir.strip()
         if working_dir and not Path(working_dir).exists():
             working_dir = ""
+        return path, arguments, working_dir
+
+    def start_single_launch_check(self, item: LauncherItem) -> None:
+        if self.launch_parameters(item) is None:
+            return
+        target_key = item_launch_target_key(item)
+        if self.launch_target_check_pending(item):
+            self.statusBar().showMessage(self.t("status_launch_checking", name=item.name))
+            return
+        self.process_scan_generation += 1
+        generation = self.process_scan_generation
+        fingerprint = item_process_fingerprint(item)
+        items = tuple(LauncherItem(**asdict(value)) for value in self.store.items)
+        future = submit_daemon_future(
+            build_process_scan_result,
+            generation,
+            items,
+            self._process_cancel_event.is_set,
+        )
+        self.pending_launch_checks[item.id] = PendingLaunchCheck(
+            generation=generation,
+            fingerprint=fingerprint,
+            target_key=target_key,
+            future=future,
+        )
+        self.statusBar().showMessage(self.t("status_launch_checking", name=item.name))
+        self.update_target_launch_visuals(target_key)
+        QTimer.singleShot(25, lambda item_id=item.id, value=generation: self.poll_single_launch_check(item_id, value))
+
+    def poll_single_launch_check(self, item_id: str, generation: int) -> None:
+        pending = self.pending_launch_checks.get(item_id)
+        if pending is None or pending.generation != generation:
+            return
+        if self._process_monitor_closed:
+            self.pending_launch_checks.pop(item_id, None)
+            return
+        if not pending.future.done():
+            QTimer.singleShot(25, lambda: self.poll_single_launch_check(item_id, generation))
+            return
+        self.pending_launch_checks.pop(item_id, None)
+        current = self.store.get(item_id)
+        try:
+            result = pending.future.result()
+        except Exception as exc:
+            if current is not None:
+                self.statusBar().showMessage(self.t("status_launch_check_failed", name=current.name))
+                QMessageBox.warning(
+                    self,
+                    self.t("launch_error_title"),
+                    self.t("launch_error_message", error=exc),
+                )
+            self.update_target_launch_visuals(pending.target_key)
+            return
+        if current is None or current.allow_multiple_instances:
+            self.update_target_launch_visuals(pending.target_key)
+            return
+        if (
+            item_process_fingerprint(current) != pending.fingerprint
+            or item_launch_target_key(current) != pending.target_key
+        ):
+            self.update_target_launch_visuals(pending.target_key)
+            return
+        self.apply_process_scan_result(result)
+        state = self.runtime_state_for_item(current)
+        if state.running:
+            self.statusBar().showMessage(self.t("status_launch_blocked", name=current.name))
+            self.update_target_launch_visuals(pending.target_key)
+            return
+        self.execute_item_launch(current)
+
+    def execute_item_launch(self, item: LauncherItem) -> None:
+        parameters = self.launch_parameters(item)
+        if parameters is None:
+            return
+        path, arguments, working_dir = parameters
 
         try:
             shell_execute(path, arguments, working_dir)
+            if not item.allow_multiple_instances:
+                target_key = item_launch_target_key(item)
+                timeout = (
+                    STEAM_LAUNCH_PENDING_SECONDS
+                    if is_steam_item(item)
+                    else DIRECT_LAUNCH_PENDING_SECONDS
+                )
+                deadline = time.monotonic() + timeout
+                self.launch_cooldowns[target_key] = deadline
+                self.update_target_launch_visuals(target_key)
+                QTimer.singleShot(
+                    int(timeout * 1000) + 50,
+                    lambda key=target_key, value=deadline: self.expire_launch_cooldown(key, value),
+                )
             self.statusBar().showMessage(self.t("status_launched", name=item.name))
+            for delay in (200, 800, 1800):
+                QTimer.singleShot(delay, self.request_process_scan)
         except Exception as exc:
             QMessageBox.critical(self, self.t("launch_error_title"), self.t("launch_error_message", error=exc))
+
+    def expire_launch_cooldown(self, target_key: str, deadline: float) -> None:
+        if self.launch_cooldowns.get(target_key) != deadline or time.monotonic() < deadline:
+            return
+        self.launch_cooldowns.pop(target_key, None)
+        self.update_target_launch_visuals(target_key)
+
+    def update_target_launch_visuals(self, target_key: str) -> None:
+        for candidate in self.store.items:
+            if item_launch_target_key(candidate) == target_key:
+                self.update_visible_item_runtime(candidate)
+        self.update_launch_controls(self.store.get(self.selected_id))
+
+    def current_process_state_for_action(self, item: LauncherItem) -> ItemProcessState:
+        snapshot = (
+            self.process_snapshot
+            if isinstance(self.process_snapshot, ProcessSnapshotIndex)
+            else ProcessSnapshotIndex.build(self.process_snapshot)
+        )
+        if is_steam_item(item):
+            appid = steam_appid_from_uri(item.path)
+            trusted_install = trusted_steam_install_directory(appid) if appid else ""
+            trusted_installs = {appid: trusted_install} if appid and trusted_install else {}
+            state = item_process_state(item, snapshot, trusted_installs)
+        else:
+            state = item_process_state(item, snapshot)
+        self.process_states[item.id] = state
+        self.update_visible_item_runtime(item)
+        self.update_launch_controls(self.store.get(self.selected_id))
+        return state
+
+    def request_item_close(self, item_id: str) -> None:
+        item = self.store.get(item_id)
+        if item is None or item_id in self.pending_closes:
+            return
+        state = self.current_process_state_for_action(item)
+        if not state.running:
+            return
+        answer = QMessageBox.question(
+            self,
+            self.t("terminate_title"),
+            self.t("terminate_message", name=item.name, count=len(state.identities)),
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        result: GracefulCloseResult = request_graceful_close(state.identities)
+        if not result.signaled:
+            error = "\n".join(result.errors) or self.t("terminate_not_supported")
+            QMessageBox.warning(
+                self,
+                self.t("terminate_error_title"),
+                self.t("terminate_error_message", error=error),
+            )
+            self.request_process_scan()
+            return
+        self.pending_closes[item.id] = PendingClose(
+            identities=result.verified,
+            deadline=time.monotonic() + PROCESS_CLOSE_GRACE_SECONDS,
+        )
+        self.statusBar().showMessage(self.t("status_terminating", name=item.name))
+        self.update_launch_controls(self.store.get(self.selected_id))
+        if result.errors or result.rejected:
+            details = "\n".join(result.errors)
+            if result.rejected:
+                rejected_note = self.t("terminate_not_supported")
+                details = f"{details}\n{rejected_note}".strip()
+            QMessageBox.warning(
+                self,
+                self.t("terminate_error_title"),
+                self.t("terminate_error_message", error=details),
+            )
+        for delay in (200, 1000, int(PROCESS_CLOSE_GRACE_SECONDS * 1000)):
+            QTimer.singleShot(delay, self.request_process_scan)
+
+    def force_terminate_item(self, item_id: str) -> None:
+        item = self.store.get(item_id)
+        if item is None:
+            return
+        state = self.current_process_state_for_action(item)
+        if not state.running:
+            return
+        answer = QMessageBox.warning(
+            self,
+            self.t("force_terminate_title"),
+            self.t("force_terminate_message", name=item.name, count=len(state.identities)),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        result: ForceTerminateResult = force_terminate_verified(state.identities)
+        if result.terminated:
+            self.pending_closes.pop(item.id, None)
+            self.launch_cooldowns.pop(item_launch_target_key(item), None)
+            self.statusBar().showMessage(self.t("status_force_terminated", name=item.name))
+            for delay in (100, 500, 1200):
+                QTimer.singleShot(delay, self.request_process_scan)
+        if result.errors or (not result.terminated and result.rejected):
+            details = "\n".join(result.errors)
+            if not details:
+                details = self.t("terminate_not_supported")
+            QMessageBox.warning(
+                self,
+                self.t("terminate_error_title"),
+                self.t("force_terminate_error_message", error=details),
+            )
+
+    def set_item_allow_multiple_instances(self, item_id: str, enabled: bool) -> None:
+        item = self.store.get(item_id)
+        if item is None or item.allow_multiple_instances == bool(enabled):
+            return
+        previous = item.allow_multiple_instances
+        item.allow_multiple_instances = bool(enabled)
+        if not self.store.save():
+            item = self.store.get(item_id)
+            if item is not None:
+                item.allow_multiple_instances = previous
+            return
+        pending_launch = self.pending_launch_checks.pop(item_id, None)
+        if pending_launch is not None:
+            pending_launch.future.cancel()
+        if item.allow_multiple_instances:
+            self.launch_cooldowns.pop(item_launch_target_key(item), None)
+        if self.selected_id == item_id:
+            self.allow_multiple_check.setChecked(item.allow_multiple_instances)
+        self.update_visible_item_runtime(item)
+        self.update_launch_controls(self.store.get(self.selected_id))
 
     def remove_selected(self) -> None:
         item = self.store.get(self.selected_id)
@@ -7579,9 +8492,16 @@ class MainWindow(QMainWindow):
             return
         answer = QMessageBox.question(self, self.t("remove_title"), self.t("remove_message", name=item.name))
         if answer == QMessageBox.StandardButton.Yes:
+            target_key = item_launch_target_key(item)
             self.store.remove(item.id)
             if not self.store.save():
                 return
+            pending_launch = self.pending_launch_checks.pop(item.id, None)
+            if pending_launch is not None:
+                pending_launch.future.cancel()
+            self.pending_closes.pop(item.id, None)
+            self.process_states.pop(item.id, None)
+            self.launch_cooldowns.pop(target_key, None)
             self.selected_id = None
             self.refresh_categories()
             self.refresh_list()
@@ -7680,6 +8600,46 @@ class MainWindow(QMainWindow):
         if path:
             self.icon_path_edit.setText(path)
 
+    def add_process_context_actions(self, menu: QMenu, item: LauncherItem) -> None:
+        state = self.runtime_state_for_item(item)
+        run_action = QAction(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay),
+            self.t("run"),
+            menu,
+        )
+        run_action.setEnabled(not self.item_launch_blocked(item, state))
+        run_action.triggered.connect(lambda _checked=False, item_id=item.id: self.launch_item_by_id(item_id))
+        menu.addAction(run_action)
+
+        if state.running:
+            close_action = QAction(
+                self.style().standardIcon(QStyle.StandardPixmap.SP_MediaStop),
+                self.t("terminate"),
+                menu,
+            )
+            close_action.triggered.connect(
+                lambda _checked=False, item_id=item.id: self.request_item_close(item_id)
+            )
+            force_action = QAction(
+                self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxCritical),
+                self.t("force_terminate"),
+                menu,
+            )
+            force_action.triggered.connect(
+                lambda _checked=False, item_id=item.id: self.force_terminate_item(item_id)
+            )
+            menu.addAction(close_action)
+            menu.addAction(force_action)
+
+        allow_multiple_action = QAction(self.t("allow_multiple_instances"), menu)
+        allow_multiple_action.setCheckable(True)
+        allow_multiple_action.setChecked(item.allow_multiple_instances)
+        allow_multiple_action.setToolTip(self.t("allow_multiple_instances_hint"))
+        allow_multiple_action.triggered.connect(
+            lambda checked, item_id=item.id: self.set_item_allow_multiple_instances(item_id, checked)
+        )
+        menu.addAction(allow_multiple_action)
+
     def open_context_menu(self, point: QPoint) -> None:
         list_item = self.list_widget.itemAt(point)
         if not list_item:
@@ -7702,15 +8662,15 @@ class MainWindow(QMainWindow):
         if self.icon_only:
             self.list_widget.setCurrentItem(list_item)
             menu = QMenu(self)
-            run_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay), self.t("run"), menu)
             exit_icon_only_action = QAction(
                 self.style().standardIcon(QStyle.StandardPixmap.SP_TitleBarNormalButton),
                 self.t("icon_only_exit"),
                 menu,
             )
-            run_action.triggered.connect(self.launch_selected)
             exit_icon_only_action.triggered.connect(lambda: self.apply_icon_only_mode(False, save=True, show_status=True))
-            menu.addAction(run_action)
+            item = self.store.get(list_item.data(Qt.ItemDataRole.UserRole))
+            if item is not None:
+                self.add_process_context_actions(menu, item)
             menu.addSeparator()
             menu.addAction(exit_icon_only_action)
             try:
@@ -7735,7 +8695,6 @@ class MainWindow(QMainWindow):
         self.list_widget.setCurrentItem(list_item)
 
         menu = QMenu(self)
-        run_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay), self.t("run"), menu)
         location_action = QAction(
             self.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon),
             self.t("open_location"),
@@ -7743,17 +8702,20 @@ class MainWindow(QMainWindow):
         )
         remove_action = QAction(self.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon), self.t("remove"), menu)
         item = self.store.get(self.selected_id)
+        if item is None:
+            menu.deleteLater()
+            return
         location_action.setEnabled(self.can_open_item_location(item))
         remove_action.setEnabled(self.can_remove_item(item))
         if item is not None and item.favorite:
             remove_action.setToolTip(self.t("remove_favorite_disabled"))
             remove_action.setStatusTip(self.t("remove_favorite_disabled"))
 
-        run_action.triggered.connect(self.launch_selected)
         location_action.triggered.connect(self.open_location)
         remove_action.triggered.connect(self.remove_selected)
 
-        menu.addAction(run_action)
+        self.add_process_context_actions(menu, item)
+        menu.addSeparator()
         menu.addAction(location_action)
         menu.addSeparator()
         menu.addAction(remove_action)

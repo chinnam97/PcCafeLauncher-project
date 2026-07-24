@@ -189,7 +189,7 @@ python -m PyInstaller .\work\pyinstaller_spec\PcCafeLauncher.spec `
 
 ## 7. 표준 설치 EXE 빌드
 
-표준 설치 파일은 Inno Setup 기반이다. `work\build_standard_installer.ps1`가 최신 `outputs\PcCafeLauncher_EXE_v*` 런처 EXE를 payload로 복사하고, README/PDF도 함께 payload에 반영한다.
+표준 설치 파일은 Inno Setup 기반이다. `work\build_standard_installer.ps1`가 최신 `outputs\PcCafeLauncher_EXE_v*` 런처 EXE를 payload로 복사하고, README/PDF와 `THIRD_PARTY_NOTICES.md`도 함께 payload에 반영한다.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\work\build_standard_installer.ps1 `
@@ -245,12 +245,13 @@ outputs\PcCafeLauncher_Installer_Package_v<version>.zip
 - `PcCafeLauncher_User_Guide_KO.pdf`
 - `PcCafeLauncher_Package_Changes.txt`
 - `release_notes_v<version>.md`
+- `THIRD_PARTY_NOTICES.md`
 - `SHA256SUMS.txt`
 - `SKIN_PACK_SPEC.md`
 - `skin_pack_schema_v1.json`
 - `RELEASE_CHANNELS.md`
 
-`SHA256SUMS.txt`는 ZIP 내부 staging 파일 기준으로 생성한다.
+`SHA256SUMS.txt`는 ZIP 내부 staging 파일 기준으로 생성한다. `verify_release_manifest.ps1`는 메인 ZIP 루트에 `THIRD_PARTY_NOTICES.md`가 없으면 검증을 실패시켜야 한다.
 
 ## 10. 릴리즈 manifest 생성과 검증
 
@@ -293,7 +294,7 @@ if ($proc.HasExited) { throw "Launcher process exited early with code $($proc.Ex
 Stop-Process -Id $proc.Id -Force
 ```
 
-설치 UI를 변경한 경우에는 `work\capture_standard_installer_smoke.py`로 설치 흐름 캡처도 수행한다.
+설치 UI나 payload를 변경한 경우에는 `work\capture_standard_installer_smoke.py`로 설치 흐름 캡처도 수행한다. 이 스모크 테스트는 임시 설치 폴더의 `THIRD_PARTY_NOTICES.md`가 존재하고 `psutil` BSD 3-Clause 고지를 포함하는지도 검증한다.
 
 ## 12. GitHub 릴리즈 업로드
 
