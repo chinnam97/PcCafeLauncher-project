@@ -87,6 +87,7 @@ from process_control import (
     force_terminate_verified,
     identity_in_snapshot,
     match_executable,
+    process_descendants,
     match_steam_install_directory,
     request_graceful_close,
     snapshot_process_index,
@@ -100,7 +101,7 @@ except ImportError:
 
 APP_TITLE = "PC Cafe Launcher"
 APP_DISPLAY_TITLE = "PcCafeLauncher"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 SINGLE_INSTANCE_SERVER_NAME = "pc-cafe-launcher-single-instance"
 SINGLE_INSTANCE_ACTIVATE_TOKEN = b"activate"
 SINGLE_INSTANCE_ACTIVATE_MESSAGE = SINGLE_INSTANCE_ACTIVATE_TOKEN + b"\n"
@@ -3549,8 +3550,9 @@ def item_process_state(
         )
         if not install_directory:
             return ItemProcessState()
+        roots = match_steam_install_directory(snapshot, install_directory)
         return ItemProcessState(
-            identities=match_steam_install_directory(snapshot, install_directory),
+            identities=roots + process_descendants(snapshot, roots),
             supported=True,
         )
     if is_uri(path):
@@ -3560,13 +3562,14 @@ def item_process_state(
     executable = canonical_executable_path(path)
     if not executable:
         return ItemProcessState()
-    identities = match_executable(snapshot, executable)
+    roots = match_executable(snapshot, executable)
     if item.arguments.strip():
-        identities = tuple(
+        roots = tuple(
             identity
-            for identity in identities
+            for identity in roots
             if command_line_matches_arguments(identity, item.arguments)
         )
+    identities = roots + process_descendants(snapshot, roots)
     return ItemProcessState(
         identities=identities,
         supported=True,

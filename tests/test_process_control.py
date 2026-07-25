@@ -22,6 +22,18 @@ def identity_for_pid(pid: int) -> process_control.ProcessIdentity:
 
 
 class ProcessMatchingTests(unittest.TestCase):
+    def test_process_descendants_tracks_launcher_handoff(self) -> None:
+        launcher = process_control.ProcessIdentity(101, 1.0, "c:/launcher.exe", parent_pid=10)
+        game = process_control.ProcessIdentity(102, 2.0, "c:/game.exe", parent_pid=101)
+        helper = process_control.ProcessIdentity(103, 3.0, "c:/helper.exe", parent_pid=102)
+        unrelated = process_control.ProcessIdentity(104, 4.0, "c:/other.exe", parent_pid=999)
+
+        descendants = process_control.process_descendants(
+            (launcher, game, helper, unrelated), (launcher,)
+        )
+
+        self.assertEqual(descendants, (game, helper))
+
     def test_exact_path_match_never_uses_only_the_executable_name(self) -> None:
         first = process_control.ProcessIdentity(101, 1.0, process_control.canonical_executable_path("C:/One/game.exe"))
         second = process_control.ProcessIdentity(102, 2.0, process_control.canonical_executable_path("D:/Two/game.exe"))

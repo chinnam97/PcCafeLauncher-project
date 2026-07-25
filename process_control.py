@@ -56,6 +56,7 @@ class ProcessIdentity:
 class ProcessSnapshotIndex:
     identities: tuple[ProcessIdentity, ...]
     by_executable: dict[str, tuple[ProcessIdentity, ...]]
+    by_pid: dict[int, ProcessIdentity]
     identity_keys: frozenset[tuple[int, float, str, int | None]]
     session_verified: bool = True
 
@@ -73,6 +74,7 @@ class ProcessSnapshotIndex:
         return cls(
             identities=ordered,
             by_executable={key: tuple(values) for key, values in grouped.items()},
+            by_pid={identity.pid: identity for identity in ordered},
             identity_keys=frozenset(identity_key(identity) for identity in ordered),
             session_verified=session_verified,
         )
@@ -182,6 +184,31 @@ def snapshot_process_index(
     )
 
 
+def process_identity_for_pid(pid: int) -> ProcessIdentity | None:
+    """Capture a verified identity for a process returned by a launch API."""
+    own_session = current_session_id()
+    if own_session is None or pid <= 4 or pid == os.getpid():
+        return None
+    try:
+        process = psutil.Process(pid)
+        info = process.as_dict(attrs=("pid", "ppid", "exe", "create_time", "cmdline"))
+        executable = canonical_executable_path(str(info.get("exe") or ""))
+        create_time = float(info.get("create_time") or 0.0)
+        session_id = process_session_id(pid)
+        if not executable or create_time <= 0 or session_id != own_session or not process.is_running():
+            return None
+        return ProcessIdentity(
+            pid=pid,
+            create_time=create_time,
+            executable=executable,
+            parent_pid=int(info.get("ppid") or 0),
+            session_id=session_id,
+            command_line=tuple(str(value) for value in (info.get("cmdline") or ())),
+        )
+    except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess, OSError, TypeError, ValueError):
+        return None
+
+
 def identity_key(identity: ProcessIdentity) -> tuple[int, float, str, int | None]:
     return (identity.pid, identity.create_time, identity.executable, identity.session_id)
 
@@ -241,6 +268,66 @@ def match_executable(
     if isinstance(snapshot, ProcessSnapshotIndex):
         return snapshot.by_executable.get(target, ())
     return tuple(identity for identity in snapshot if identity.executable == target)
+
+
+def match_process_descendants(
+    snapshot: ProcessSnapshotIndex,
+    anchors: Sequence[ProcessIdentity],
+) -> tuple[ProcessIdentity, ...]:
+    """Return only descendants whose parent chain is visible and verified.
+
+    A launcher anchor is accepted only while its PID and creation time are still
+    present in the same-session snapshot. This deliberately fails closed when a
+    launcher has already exited or a PID has been reused.
+    """
+    if not snapshot.session_verified or not anchors:
+        return ()
+    anchor_keys = {identity_key(anchor) for anchor in anchors}
+    matched_pids = {
+        identity.pid
+        for identity in snapshot.identities
+        if identity_key(identity) in anchor_keys
+    }
+    if not matched_pids:
+        return ()
+    changed = True
+    while changed:
+        changed = False
+        for identity in snapshot.identities:
+            if identity.pid not in matched_pids and identity.parent_pid in matched_pids:
+                matched_pids.add(identity.pid)
+                changed = True
+    return tuple(identity for identity in snapshot.identities if identity.pid in matched_pids)
+
+
+def process_descendants(
+    snapshot: Iterable[ProcessIdentity] | ProcessSnapshotIndex,
+    roots: Iterable[ProcessIdentity],
+) -> tuple[ProcessIdentity, ...]:
+    """Return processes in the same snapshot descended from *roots*.
+
+    Launchers commonly remain alive while handing off to a game executable.  Keeping
+    the parent/child relationship lets the UI track that hand-off without matching
+    unrelated processes by filename.  The snapshot is immutable, so this is safe to
+    use for both status display and verified termination.
+    """
+    identities = snapshot.identities if isinstance(snapshot, ProcessSnapshotIndex) else tuple(snapshot)
+    by_parent: dict[int, list[ProcessIdentity]] = {}
+    for identity in identities:
+        by_parent.setdefault(identity.parent_pid, []).append(identity)
+    seen = {identity_key(identity) for identity in roots}
+    queue = [identity.pid for identity in roots]
+    result: list[ProcessIdentity] = []
+    while queue:
+        parent_pid = queue.pop(0)
+        for child in by_parent.get(parent_pid, ()):
+            key = identity_key(child)
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(child)
+            queue.append(child.pid)
+    return tuple(result)
 
 
 def split_command_line_arguments(arguments: str) -> tuple[str, ...]:
